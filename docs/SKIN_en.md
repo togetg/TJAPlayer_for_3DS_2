@@ -10,17 +10,17 @@ In TJAPlayer for 3DS 2, the look of the character, dancers, notes and background
 - [Drum Sounds](#drum-sounds): just add the Don and Ka sounds
 - [Character and Dancer Skins](#character-and-dancer-skins): made from an image and a text file that describes the motions
 
-Ready-to-use samples are available in [skin_sample](../skin_sample/). Copy the `character`, `dancer`, `note`, `bg` and `tone` folders from it into `sdmc:/tjafiles/theme2/` and they will work as they are. The easiest way to start is to redraw one of the samples.
+Ready-to-use samples are available in [skin_sample](../skin_sample/). Copy the `theme2` folder from it into the `tjafiles` folder on the SD card and they will work as they are. The easiest way to start is to redraw one of the samples.
 
 | Sample | Description |
 | --- | --- |
-| [character/sample](../skin_sample/character/sample/) | A character with the minimum setup |
-| [character/owatatsujin](../skin_sample/character/owatatsujin/) | The default character, "Owatatsujin" |
-| [dancer/sample](../skin_sample/dancer/sample/) | A dancer with the minimum setup |
-| [dancer/lantern_bears](../skin_sample/dancer/lantern_bears/) | The default dancers, "Lantern Bears" |
-| [note/square_ka](../skin_sample/note/square_ka/) | Notes where only Ka is square |
-| [bg/night_sky](../skin_sample/bg/night_sky/) | A night sky background |
-| [tone/wood_block](../skin_sample/tone/wood_block/) | Wood block drum sounds |
+| [character/sample](../skin_sample/theme2/character/sample/) | A character with the minimum setup |
+| [character/owatatsujin](../skin_sample/theme2/character/owatatsujin/) | The default character, "Owatatsujin" |
+| [dancer/sample](../skin_sample/theme2/dancer/sample/) | A dancer with the minimum setup |
+| [dancer/lantern_bears](../skin_sample/theme2/dancer/lantern_bears/) | The default dancers, "Lantern Bears" |
+| [note/square_ka](../skin_sample/theme2/note/square_ka/) | Notes where only Ka is square |
+| [bg/night_sky](../skin_sample/theme2/bg/night_sky/) | A night sky background |
+| [tone/wood_block](../skin_sample/theme2/tone/wood_block/) | Wood block drum sounds |
 
 ## Where to Put Skins and How to Select Them
 
@@ -67,7 +67,7 @@ If you do not need separate names for each language, you can simply write `name 
 
 Put images with the names in the following tables in `sdmc:/tjafiles/theme2/note/<skin folder>/`.
 
-**Only the images you add are replaced; the default images are used for everything else.** This means you can replace just some of them, such as only Ka or only drumrolls. The sample [note/square_ka](../skin_sample/note/square_ka/) makes only Ka square.
+**Only the images you add are replaced; the default images are used for everything else.** This means you can replace just some of them, such as only Ka or only drumrolls. The sample [note/square_ka](../skin_sample/theme2/note/square_ka/) makes only Ka square.
 
 ### Notes and Judgments
 
@@ -131,7 +131,7 @@ center kusu_ball 100 192
 
 ## Background Skins
 
-Put images with the names in the following table in `sdmc:/tjafiles/theme2/bg/<skin folder>/`. Even a single image is enough. There is a sample in [bg/night_sky](../skin_sample/bg/night_sky/).
+Put images with the names in the following table in `sdmc:/tjafiles/theme2/bg/<skin folder>/`. Even a single image is enough. There is a sample in [bg/night_sky](../skin_sample/theme2/bg/night_sky/).
 
 | File | Where it is shown | Recommended size |
 | --- | --- | --- |
@@ -160,7 +160,7 @@ Background skins are shown on the loading screen and the play screen. On the top
 
 ## Drum Sounds
 
-Put the following files in `sdmc:/tjafiles/theme2/tone/<sound folder>/`. There is a sample in [tone/wood_block](../skin_sample/tone/wood_block/).
+Put the following files in `sdmc:/tjafiles/theme2/tone/<sound folder>/`. There is a sample in [tone/wood_block](../skin_sample/theme2/tone/wood_block/).
 
 | File | Description |
 | --- | --- |
@@ -182,7 +182,7 @@ The character is shown at the top left of the play screen, and the dancers in th
 
 ### Starting from a Sample
 
-1. Copy the [character/sample](../skin_sample/character/sample/) folder to `sdmc:/tjafiles/theme2/character/` and rename it. For dancers, copy [dancer/sample](../skin_sample/dancer/sample/) to the `dancer` folder.
+1. Copy the [character/sample](../skin_sample/theme2/character/sample/) folder to `sdmc:/tjafiles/theme2/character/` and rename it. For dancers, copy [dancer/sample](../skin_sample/theme2/dancer/sample/) to the `dancer` folder.
 2. Redraw `character.png`. The sample is an image with 128×112 cells arranged in 4 columns and 2 rows. Cells are numbered 0, 1, 2, ... from the top left.
 3. If you change the size or number of cells, edit the `grid` and `anim` lines in `character.txt`.
 4. Select your skin in the "Display" tab of the options.
@@ -298,6 +298,6 @@ quad <number> u v w h ax ay bx by cx cy [a]
 | `ax ay` / `bx by` / `cx cy` | Where to place the top left / top right / bottom left of the cut-out image (relative to `pos`) |
 | `a` | Opacity (0 to 1; default: 1) |
 
-For examples that use `quad`, see [character/owatatsujin](../skin_sample/character/owatatsujin/) and [dancer/lantern_bears](../skin_sample/dancer/lantern_bears/).
+For examples that use `quad`, see [character/owatatsujin](../skin_sample/theme2/character/owatatsujin/) and [dancer/lantern_bears](../skin_sample/theme2/dancer/lantern_bears/).
 
 Make sure the area you cut out does not cross a boundary at every 512 rows of the image (row 512, row 1024 and so on).

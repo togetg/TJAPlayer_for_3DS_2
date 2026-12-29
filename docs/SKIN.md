@@ -10,17 +10,17 @@ TJAPlayer for 3DS 2 では、キャラクター・踊り子・ノーツ・背景
 - [音色](#音色)：ドンとカツの音を置くだけで作れます
 - [キャラクター・踊り子のスキン](#キャラクター踊り子のスキン)：画像と、動きを書いたテキストファイルで作ります
 
-すぐに使えるサンプルを [skin_sample](../skin_sample/) に用意しています。中の `character`、`dancer`、`note`、`bg`、`tone` フォルダを `sdmc:/tjafiles/theme2/` にコピーすると、そのまま使えます。サンプルを描き換えるところから始めるのが簡単です。
+すぐに使えるサンプルを [skin_sample](../skin_sample/) に用意しています。中の `theme2` フォルダを、SD カードの `tjafiles` フォルダにコピーすると、そのまま使えます。サンプルを描き換えるところから始めるのが簡単です。
 
 | サンプル | 内容 |
 | --- | --- |
-| [character/sample](../skin_sample/character/sample/) | 最小限の構成のキャラクター |
-| [character/owatatsujin](../skin_sample/character/owatatsujin/) | 標準のキャラクター「オワタツジン」 |
-| [dancer/sample](../skin_sample/dancer/sample/) | 最小限の構成の踊り子 |
-| [dancer/lantern_bears](../skin_sample/dancer/lantern_bears/) | 標準の踊り子「くまの提灯踊り」 |
-| [note/square_ka](../skin_sample/note/square_ka/) | カツだけを四角くするノーツ |
-| [bg/night_sky](../skin_sample/bg/night_sky/) | 夜空の背景 |
-| [tone/wood_block](../skin_sample/tone/wood_block/) | ウッドブロックの音色 |
+| [character/sample](../skin_sample/theme2/character/sample/) | 最小限の構成のキャラクター |
+| [character/owatatsujin](../skin_sample/theme2/character/owatatsujin/) | 標準のキャラクター「オワタツジン」 |
+| [dancer/sample](../skin_sample/theme2/dancer/sample/) | 最小限の構成の踊り子 |
+| [dancer/lantern_bears](../skin_sample/theme2/dancer/lantern_bears/) | 標準の踊り子「くまの提灯踊り」 |
+| [note/square_ka](../skin_sample/theme2/note/square_ka/) | カツだけを四角くするノーツ |
+| [bg/night_sky](../skin_sample/theme2/bg/night_sky/) | 夜空の背景 |
+| [tone/wood_block](../skin_sample/theme2/tone/wood_block/) | ウッドブロックの音色 |
 
 ## スキンの置き場所と選び方
 
@@ -67,7 +67,7 @@ name_en Night Sky
 
 `sdmc:/tjafiles/theme2/note/<スキンのフォルダ>/` に、次の表の名前で画像を置きます。
 
-**置いた画像だけが差し替わり、それ以外は標準の画像が使われます。** そのため、カツだけ、連打だけといった一部の差し替えもできます。サンプルの [note/square_ka](../skin_sample/note/square_ka/) は、カツだけを四角くする例です。
+**置いた画像だけが差し替わり、それ以外は標準の画像が使われます。** そのため、カツだけ、連打だけといった一部の差し替えもできます。サンプルの [note/square_ka](../skin_sample/theme2/note/square_ka/) は、カツだけを四角くする例です。
 
 ### 音符と判定
 
@@ -131,7 +131,7 @@ center kusu_ball 100 192
 
 ## 背景のスキン
 
-`sdmc:/tjafiles/theme2/bg/<スキンのフォルダ>/` に、次の表の名前で画像を置きます。1 枚だけでも使えます。サンプルは [bg/night_sky](../skin_sample/bg/night_sky/) にあります。
+`sdmc:/tjafiles/theme2/bg/<スキンのフォルダ>/` に、次の表の名前で画像を置きます。1 枚だけでも使えます。サンプルは [bg/night_sky](../skin_sample/theme2/bg/night_sky/) にあります。
 
 | ファイル | 表示される場所 | 大きさの目安 |
 | --- | --- | --- |
@@ -160,7 +160,7 @@ center kusu_ball 100 192
 
 ## 音色
 
-`sdmc:/tjafiles/theme2/tone/<音色のフォルダ>/` に、次のファイルを置きます。サンプルは [tone/wood_block](../skin_sample/tone/wood_block/) にあります。
+`sdmc:/tjafiles/theme2/tone/<音色のフォルダ>/` に、次のファイルを置きます。サンプルは [tone/wood_block](../skin_sample/theme2/tone/wood_block/) にあります。
 
 | ファイル | 内容 |
 | --- | --- |
@@ -182,7 +182,7 @@ center kusu_ball 100 192
 
 ### サンプルをもとに作る
 
-1. [character/sample](../skin_sample/character/sample/) のフォルダを `sdmc:/tjafiles/theme2/character/` にコピーし、フォルダ名を変更します。踊り子の場合は、[dancer/sample](../skin_sample/dancer/sample/) を `dancer` フォルダにコピーします。
+1. [character/sample](../skin_sample/theme2/character/sample/) のフォルダを `sdmc:/tjafiles/theme2/character/` にコピーし、フォルダ名を変更します。踊り子の場合は、[dancer/sample](../skin_sample/theme2/dancer/sample/) を `dancer` フォルダにコピーします。
 2. `character.png` を描き換えます。サンプルは 128×112 のマスを横 4 列、縦 2 段に並べた画像です。マスの番号は、左上から順に 0、1、2、… と数えます。
 3. マスの大きさや数を変えた場合は、`character.txt` の `grid` と `anim` の行を書き換えます。
 4. オプションの「表示」タブで、作成したスキンを選びます。
@@ -298,6 +298,6 @@ quad 番号 u v w h ax ay bx by cx cy [a]
 | `ax ay` / `bx by` / `cx cy` | 切り出した画像の左上 / 右上 / 左下を表示する位置（`pos` からの相対座標） |
 | `a` | 不透明度（0〜1。省略時は 1） |
 
-`quad` を使った例は、[character/owatatsujin](../skin_sample/character/owatatsujin/) と [dancer/lantern_bears](../skin_sample/dancer/lantern_bears/) を参照してください。
+`quad` を使った例は、[character/owatatsujin](../skin_sample/theme2/character/owatatsujin/) と [dancer/lantern_bears](../skin_sample/theme2/dancer/lantern_bears/) を参照してください。
 
 切り出す範囲は、画像の 512 行目、1024 行目など、512 行ごとの境目をまたがないようにしてください。
