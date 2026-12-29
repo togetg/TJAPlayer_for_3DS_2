@@ -128,6 +128,7 @@ Options are set on the bottom screen of the song select screen. Touch the tabs a
 | Resume countdown | Whether to count down 3 seconds when resuming from pause |
 | Song preview | Whether to play a preview on the song select screen |
 | Button guide | Whether to show button hints on the song select screen |
+| 2nd touch hit | Whether to count a second hit when another spot is hit while the touch screen is still being touched. ON suits playing with two styluses, OFF suits playing with one |
 | Drum sound | The sounds of Don and Ka ([Drum Sounds](#drum-sounds)) |
 | Custom sound effects | Whether to use sound effects from the SD card ([Sound Effects](#sound-effects)) |
 | Buffer size | Amount of memory used for music playback. You normally do not need to change it |
@@ -207,7 +208,7 @@ sdmc:/tjafiles/theme2/
 
 Character, dancer, note and background skins are chosen in the "Display" tab of the options. If you choose "Random", one of the checked skins is picked for each song.
 
-Sample skins are in [skin_sample](skin_sample/). Copy the `character`, `dancer`, `note`, `bg` and `tone` folders from it into the `theme2` folder, and they will appear in the lists.
+Sample skins are in [skin_sample](skin_sample/). Copy the `theme2` folder from it into the `tjafiles` folder on the SD card, and they will appear in the lists.
 
 For how to make skins and details of the format, see [How to Make Skins](docs/SKIN_en.md).
 
@@ -221,7 +222,7 @@ You can change the sounds of Don and Ka. Create a folder in `theme2/tone/` and p
 | `ka.ogg` | Ka sound |
 | `tone.txt` | Name shown in the list (optional). The format is the same as for [skin names](docs/SKIN_en.md#skin-names) |
 
-You can use just one of `don.ogg` and `ka.ogg`; the default sound is used for the missing one. Samples are in [skin_sample/tone](skin_sample/tone/).
+You can use just one of `don.ogg` and `ka.ogg`; the default sound is used for the missing one. Samples are in [skin_sample/theme2/tone](skin_sample/theme2/tone/).
 
 ## Sound Effects
 
@@ -235,6 +236,7 @@ When "Custom sound effects" is turned ON in the "Detail" tab of the options, the
 | `bomb.ogg` | A bomb is hit |
 | `failed.ogg` | Failing Dan-i Dojo, running out of lives in Taiko Tower, or failing with Perfect or Timed (there is no default sound) |
 | `end_clear.ogg` / `end_fullcombo.ogg` / `end_failed.ogg` | The song ends (clear / full combo / failed) |
+| `end_dondafull.ogg` | The song ends (Donda Full Combo; if missing, the same sound as `end_fullcombo.ogg` is used) |
 | `countdown.ogg` | The countdown when resuming |
 | `click.ogg` | A button on the bottom screen is touched |
 
