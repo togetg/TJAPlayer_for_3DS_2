@@ -43,7 +43,7 @@ GFXBUILD	:=	$(ROMFS)/gfx
 # バージョンはここだけで決める(アプリ内の表示 VERSION と、CIA の APP_VER の両方をここから作る)
 VERSION_MAJOR			:= 2
 VERSION_MINOR			:= 0
-VERSION_MICRO			:= 1
+VERSION_MICRO			:= 2
 APP_VER					:= $(shell expr $(VERSION_MAJOR) \* 1024 + $(VERSION_MINOR) \* 16 + $(VERSION_MICRO))
 APP_TITLE				:= TJAPlayer for 3DS 2
 APP_DESCRIPTION			:= Play taiko charts (TJA, etc.) on 3DS
