@@ -178,8 +178,14 @@ void text_size(const char* text, float size, float* w, float* h) {
 	if (h) *h = th;
 }
 
+// 画面の縦の外にある文字(設定の一覧でスクロールして隠れている行など)は、組み立てずに飛ばす。改行のある文字は上に長いので見る
+static inline bool text_off(float y, const char* text) {
+	return y >= TOP_HEIGHT || (y < -48 && !strchr(text, '\n'));
+}
+
 void draw_text(float x, float y, float size, int color, const char* text, int align, float* out_w, float* out_h) {
 
+	if (!out_w && !out_h && text_off(y, text)) return;
 	C2D_Text t;
 	float w = 0, h = 0;
 	if (!parse_text(&t, text)) {
@@ -237,6 +243,7 @@ void draw_clip_end() {
 
 void draw_text_fit(float x, float y, float size, int color, const char* text, float max_w, int align, float min_scale) {
 
+	if (text_off(y, text)) return;
 	C2D_Text t;
 	if (!parse_text(&t, text)) return;
 	float w = 0, h = 0;
@@ -265,7 +272,7 @@ void draw_round_rect(float x, float y, float w, float h, float r, int color, flo
 
 void draw_round_rect_aa(float x, float y, float w, float h, float r, int color, float alpha) {
 
-	if (w <= 0 || h <= 0) return;
+	if (w <= 0 || h <= 0 || y >= TOP_HEIGHT || y + h <= 0) return;
 	if (r > w / 2) r = w / 2;
 	if (r > h / 2) r = h / 2;
 	if (w < 2 || h < 2) { C2D_DrawRectSolid(x, y, 0.0f, w, h, color_rgb(color, alpha)); return; }	// 細い線はそのまま
