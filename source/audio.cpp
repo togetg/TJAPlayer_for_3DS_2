@@ -4,6 +4,7 @@
 #include "dr_mp3.h"
 #include "dr_wav.h"
 #include "dr_flac.h"
+#include "util.h"
 #include <vector>
 #include <string>
 
@@ -509,7 +510,7 @@ static void load_se_range(bool external, int from, int to) {
 		{ "romfs:/end_fullcombo.ogg", "end_fullcombo.ogg" }, { "romfs:/end_failed.ogg", "end_failed.ogg" },
 		{ NULL, "end_dondafull.ogg" },
 		{ "romfs:/click.ogg", "click.ogg" },
-		{ NULL, "failed.ogg" }, { NULL, "dendenbreak.ogg" },
+		{ NULL, "failed.ogg" }, { NULL, "dendenbreak.ogg" }, { NULL, "section.ogg" },
 	};
 	for (int i = from; i < to; i++) {
 		bool ok = false;
@@ -635,6 +636,82 @@ void se_play_from(int id, double sec) {
 	se.wb[v].looping = false;
 	ndspChnWaveBufAdd(ch, &se.wb[v]);
 }
+
+// ---------------------------------------------------------------- コンボボイス
+#define VOICE_CHANNEL 20
+// 50, 100, 200 … 2000, 3000 … 10000, それより上, フルコンボ
+#define VOICE_NUM 31
+#define VOICE_OVER 29
+#define VOICE_FULL 30
+#define VOICE_KEEP_FREE (6 * 1024 * 1024)	// linear メモリをこれだけは残す(画像と曲のため)
+static SoundEffect g_voice[2][VOICE_NUM];	// [オートの声か]
+static bool g_voice_tried[2][VOICE_NUM];
+static bool g_voice_auto = false;
+
+static int voice_combo(int i) { return i == 0 ? 50 : i <= 20 ? i * 100 : i < VOICE_OVER ? (i - 18) * 1000 : i == VOICE_OVER ? 11000 : 0; }
+
+static std::string voice_path(int i, bool meka) {
+	const char* tail = meka ? "meka.ogg" : "combo.ogg";
+	if (i == VOICE_FULL) return std::string(COMBO_VOICE_DIR "full") + tail;
+	if (i == VOICE_OVER) return meka ? COMBO_VOICE_DIR "mekaover.ogg" : COMBO_VOICE_DIR "comboover.ogg";
+	return COMBO_VOICE_DIR + std::to_string(voice_combo(i)) + tail;
+}
+
+bool combo_voice_exists() {
+	for (int i = 0; i < VOICE_NUM; i++) for (int m = 0; m < 2; m++) if (file_exists(voice_path(i, m != 0))) return true;
+	return false;
+}
+
+void combo_voice_prepare(int max_combo, bool auto_play) {
+	g_voice_auto = auto_play;
+	if (!g_dsp_ok) return;
+	for (int i = 0; i < VOICE_NUM; i++) {
+		if (i != VOICE_FULL && voice_combo(i) > max_combo) continue;	// この譜面では出ない
+		for (int m = auto_play ? 1 : 0; m >= 0; m--) {	// オートの声が無ければ、ふつうの声を使う
+			if (!g_voice_tried[m][i] && linearSpaceFree() > VOICE_KEEP_FREE) {
+				g_voice_tried[m][i] = true;
+				load_se(voice_path(i, m != 0).c_str(), g_voice[m][i]);
+			}
+			if (g_voice[m][i].data != NULL) break;
+		}
+	}
+}
+
+void combo_voice_free() {
+	if (g_dsp_ok) { ndspChnWaveBufClear(VOICE_CHANNEL); svcSleepThread(20 * 1000 * 1000LL); }
+	for (int m = 0; m < 2; m++) for (int i = 0; i < VOICE_NUM; i++) {
+		if (g_voice[m][i].data != NULL) linearFree(g_voice[m][i].data);
+		g_voice[m][i].data = NULL;
+		g_voice_tried[m][i] = false;
+	}
+}
+
+static void voice_play(int i) {
+	if (!g_dsp_ok) return;
+	SoundEffect& se = g_voice_auto && g_voice[1][i].data != NULL ? g_voice[1][i] : g_voice[0][i];
+	if (se.data == NULL) return;
+	float mix[12];
+	memset(mix, 0, sizeof(mix));
+	mix[0] = mix[1] = g_se_volume;
+	ndspChnReset(VOICE_CHANNEL);	// 前の声が残っていれば止める
+	ndspChnSetInterp(VOICE_CHANNEL, NDSP_INTERP_LINEAR);
+	ndspChnSetRate(VOICE_CHANNEL, (float)se.rate);
+	ndspChnSetFormat(VOICE_CHANNEL, se.channels == 2 ? NDSP_FORMAT_STEREO_PCM16 : NDSP_FORMAT_MONO_PCM16);
+	ndspChnSetMix(VOICE_CHANNEL, mix);
+	memset(&se.wb[0], 0, sizeof(ndspWaveBuf));
+	se.wb[0].data_vaddr = se.data;
+	se.wb[0].nsamples = se.frames;
+	ndspChnWaveBufAdd(VOICE_CHANNEL, &se.wb[0]);
+}
+
+void combo_voice_play(int combo) {
+	if (combo == 50) { voice_play(0); return; }
+	if (combo <= 0 || combo % 100 != 0) return;
+	if (combo <= 2000) voice_play(combo / 100);
+	else if (combo % 1000 == 0) voice_play(combo <= 10000 ? combo / 1000 + 18 : VOICE_OVER);
+}
+
+void combo_voice_play_full() { voice_play(VOICE_FULL); }
 
 // ---------------------------------------------------------------- 音楽(ストリーミング再生)
 
@@ -974,6 +1051,7 @@ void audio_exit() {
 	music_close();
 	if (!g_dsp_ok) return;
 
+	combo_voice_free();
 	free_se_range(0, SOUND_NUM);
 	ndspExit();
 	g_dsp_ok = false;

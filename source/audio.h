@@ -17,6 +17,7 @@ enum SOUND_KND {
 	SOUND_CLICK,		// 設定やボタンをタッチした音
 	SOUND_FAILED,		// 効果音の差し替えの failed.ogg: 段位道場の不合格・かんぺき/タイマーの失敗(無ければ鳴らさない)
 	SOUND_DENDENBREAK,	// 同じく dendenbreak.ogg: くす玉を割った(無ければ kusu_fast / kusu_slow)
+	SOUND_SECTION,		// 同じく section.ogg: 譜面分岐の #SECTION(無ければ鳴らさない)
 	SOUND_NUM,			// 効果音のチャンネルは 0..7(8 は曲)
 };
 
@@ -31,6 +32,13 @@ bool audio_set_tone(const std::string& dir);
 // 直前の読み込みで sdmc:/tjafiles/theme2/se/ から読めたファイル名("/" の区切りなし、読んだ順)。無ければ 0 個
 int se_theme_loaded(const char** names, int max);
 bool se_loaded(int id);
+// コンボボイス: 50・100・200…コンボで鳴らす声。sdmc:/tjafiles/theme2/se/combo/ の 50combo.ogg・100combo.ogg …(オートは 50meka.ogg …)
+#define COMBO_VOICE_DIR SE_THEME_DIR "combo/"
+bool combo_voice_exists();					// フォルダに使える音がある
+void combo_voice_prepare(int max_combo, bool auto_play);	// max_combo までの声を読む(読み込み中のスレッドから呼ぶ)
+void combo_voice_free();
+void combo_voice_play(int combo);			// 節目のコンボなら鳴らす
+void combo_voice_play_full();				// フルコンボ
 void audio_exit();
 bool audio_available();
 
