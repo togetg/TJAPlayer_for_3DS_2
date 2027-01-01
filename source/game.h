@@ -18,11 +18,30 @@ enum GAME_LOAD_RESULT {
 	GAME_CHART_ERROR,
 	GAME_WAVE_NOT_FOUND,
 	GAME_WAVE_NOT_OGG,
+	GAME_REPLAY_CHANGED,	// リプレイを残した後に譜面が変わった
 };
 
 int game_load(const SongEntry& song, int course);	// 譜面と音源を読み込む
 // 裏のスレッドで読み込む(選曲画面の曲を止める・設定の保存も含む)。読み終わるまで game_load_poll は false
 bool game_load_begin(const SongEntry& song, int course);
+// リプレイ: 次の game_load_begin で、この記録を再生する(中身は移す)
+struct ReplayData;
+void game_set_replay(ReplayData& data);
+bool game_is_replay();
+void game_replay_hits(int* don, int* katsu);	// 直前の game_update で再生した叩き(下画面の太鼓を動かすため)
+bool game_take_replay(ReplayData* out);			// 遊び終わった演奏の記録を取り出す(記録していなければ false)
+// エンドレス(COURSE:EndlessDan): 合格条件を読んで始める。読めなければ false
+bool game_endless_begin(const SongEntry& song);
+bool game_is_endless();
+bool game_endless_next();	// 今の曲を条件を満たして終えていれば、数を引き継いで true(次の曲を game_load_begin で読む)
+void game_endless_end();
+int game_endless_cleared();
+// 譜面エディタの試し演奏: 次の game_load_begin で、ファイルの代わりに text の譜面を読み、start(譜面の時刻)の少し前から始める
+void game_set_test(const std::string& text, double start, bool auto_play, int player);
+bool game_is_test();
+bool game_load_is_test();	// 読み込んでいるのが試し演奏か
+bool game_test_finished();	// 試し演奏で譜面の終わりまで来た
+double game_test_time();	// 試し演奏の今の時刻
 bool game_load_poll(int* result);					// 読み終わったら true(result に GAME_LOAD_RESULT)
 const std::string& game_error_file();			// 見つからない・読めない音楽ファイルの名前(WAVE:)
 void game_draw_loading();							// 読み込み中の上画面
@@ -41,6 +60,7 @@ bool game_is_finished();
 void game_get_result(GameResult* r);
 
 // リザルト画面(上画面)
+void game_draw_denden_bottom(float x, float y);	// 下画面のでんでん太鼓(叩いている間だけ描く)
 void game_draw_result();
 // リザルト画面に出す王冠と記録更新(saved: 記録したか。オートでは記録しない)
 void game_set_result_error();	// 成績を書けなかった(SD カードの空きが無いなど)
