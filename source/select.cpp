@@ -5,6 +5,7 @@
 #include "option.h"
 #include "ui.h"
 #include "score.h"
+#include "replay.h"
 #include <math.h>
 #include <string.h>
 #include <dirent.h>
@@ -13,6 +14,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <map>
+#include <set>
 #include <jansson.h>
 
 // 上画面の見出し: タイトルの右にバージョン。裏での曲リストの確認の表示は、その右に収める
@@ -37,6 +39,8 @@ static bool g_course_mode = false;	// コース選択中
 static int g_course_cursor = 0;
 static std::string g_query;			// 検索中の文字列(空なら検索していない)
 static bool g_search_request = false;
+static std::set<std::string> g_rescan_next;
+static std::set<std::string> g_rescan;	// 譜面エディタで書き換えたファイル(大きさが同じでも読み直す)
 static bool g_order_dirty = true;	// 曲や曲名が変わったので、並べ替えをやり直す
 static std::string g_toast;			// 一時的なメッセージ
 static double g_toast_until = 0;
@@ -254,7 +258,8 @@ struct DirEntry {
 // TJA のパスとファイルサイズが前回と同じなら、ファイルを開かずに前回の解析結果を使う
 
 // 言語別の曲名(OpenTaiko の TITLEJA など)は全部の言語のものを入れておくので、言語が変わっても使える
-#define CACHE_MAGIC_BASE "TJAP3DS-CACHE 14"	// 14: 最後の行に中身の確認の値を付ける
+#define CACHE_MAGIC_BASE "TJAP3DS-CACHE 15"	// 15: SIDE とエンドレス
+#define CACHE_MAGIC_OLD "TJAP3DS-CACHE 14"	// 形は同じ(SIDE とエンドレスを調べていないだけ)
 #define CACHE_MAGIC std::string(CACHE_MAGIC_BASE)
 
 struct CacheEntry {
@@ -332,7 +337,7 @@ static void cache_load(const std::string& root) {
 	split_lines(raw, lines);
 	// 言語だけ違う時は、一覧の表示には使う(曲名・ジャンル名は裏の確認で読み直す)
 	bool same_lang = lines.size() >= 1 && lines[0] == CACHE_MAGIC;
-	bool other_lang = false;
+	bool other_lang = lines.size() >= 1 && lines[0] == CACHE_MAGIC_OLD;	// 前の版のものも、一覧の表示には使う
 	if (lines.size() < 2 || !(same_lang || other_lang) || lines[1] != root) {
 		SCANLOG_MSG("cache_load rejected: lines=%d head='%s' want='%s' root='%s'", (int)lines.size(), lines.empty() ? "" : lines[0].c_str(), CACHE_MAGIC.c_str(), lines.size() > 1 ? lines[1].c_str() : "");
 		return;
@@ -373,6 +378,8 @@ static void cache_load(const std::string& root) {
 		e.song.wave = f[5];
 		int mask = parse_int(f[6], 0);
 		e.song.sub_hide = (mask >> 15) & 1;
+		e.song.endless = (mask >> 14) & 1;
+		e.song.side = (mask >> 12) & 3 ? (mask >> 12) & 3 : 3;
 		song_localize(e.song);	// sub_hide を入れてから(今の言語で隠すかを決める)
 		e.song.demostart = parse_double(f[7], 0);
 		for (int c = 0; c < COURSE_NUM; c++) {
@@ -419,6 +426,8 @@ static void cache_save(const std::string& root, const std::vector<CacheEntry>& e
 		const SongEntry& s = entries[i].song;
 		int mask = 0;
 		for (int c = 0; c < COURSE_NUM; c++) if (s.course[c]) mask |= 1 << c;
+		mask |= (s.side & 3) << 12;			// 12〜13 ビット目: SIDE、14: エンドレス
+		if (s.endless) mask |= 1 << 14;
 		if (s.sub_hide) mask |= 1 << 15;	// 15 ビット目: 副題は演奏の画面で出さない
 		char demo[352];		// double は %.3f で 300 桁を超えることがある
 		snprintf(demo, sizeof(demo), "%.3f", s.demostart);
@@ -562,7 +571,7 @@ static void scan_dir(const std::string& dir, int depth, int genre, ScanProgressF
 		if (name[0] == '.') continue;
 		if (entries[i].is_dir) {
 			// 効果音・スキンのフォルダに曲は無い(フォルダが多く、確認が長引くので見ない)
-			if (depth == 0 && (strcasecmp(name, "theme") == 0 || strcasecmp(name, "theme2") == 0)) continue;
+			if (depth == 0 && (strcasecmp(name, "theme") == 0 || strcasecmp(name, "theme2") == 0 || strcasecmp(name, "replay") == 0)) continue;
 			subdirs.push_back(entries[i].name);
 		}
 		else if (ends_with_tja(name)) files.push_back(entries[i]);
@@ -591,7 +600,7 @@ static void scan_dir(const std::string& dir, int depth, int genre, ScanProgressF
 		bool found = false;
 		if (files[i].size >= 0) {
 			std::map<std::string, CacheEntry>::const_iterator it = g_cache.find(path_join(dir, s.file));
-			if (it != g_cache.end() && it->second.size == files[i].size) {
+			if (it != g_cache.end() && it->second.size == files[i].size && !g_rescan.count(path_join(dir, s.file))) {
 				s = it->second.song;
 				found = true;
 				g_cache_hits++;
@@ -680,10 +689,18 @@ static void resolve_towers() {
 // ジャンルごとの曲数(入れ子の中の曲も数える)
 static std::vector<int> g_genre_count;
 
+// 設定の「表裏(SIDE)」で出す曲か
+static inline bool side_shown(const SongEntry& s) { return g_opt.side == SIDE_SHOW_BOTH || (s.side & g_opt.side); }
+
+static int g_shown_songs = 0;		// 出している曲の数
 static void count_genre_songs() {
 	g_genre_count.assign(g_genres.size(), 0);
-	for (size_t i = 0; i < g_songs.size(); i++)
+	g_shown_songs = 0;
+	for (size_t i = 0; i < g_songs.size(); i++) {
+		if (!side_shown(g_songs[i])) continue;
+		g_shown_songs++;
 		for (int g = g_songs[i].genre; g >= 0; g = g_genres[g].parent) g_genre_count[g]++;
+	}
 }
 
 // 曲の入ったジャンルと、その親をすべて開く
@@ -847,6 +864,7 @@ static std::vector<Genre> g_snap_genres;
 static double g_snap_t = -1;				// 最後に一覧を作った時刻(裏のスレッドだけが使う)
 static int g_snap_lang = -1;				// 写しを用意した時の言語
 static std::string g_restore_pending;		// 見つかったらカーソルを合わせる曲(前回選んでいた曲)
+static std::string g_goto_key, g_goto_from;		// 譜面エディタで作った曲。一覧に入ったら、カーソルを合わせる(その前に自分で動かしていれば、しない)
 static std::string g_snap_key;				// 最後に写した後のカーソル(これと違えば、自分で動かしたとみなす)
 
 static bool bg_progress(int songs) {
@@ -1436,7 +1454,7 @@ bool select_handle_search() {
 		return true;
 	}
 	std::vector<int> m;
-	for (size_t i = 0; i < g_songs.size(); i++) if (song_matches(g_songs[i], key)) m.push_back((int)i);
+	for (size_t i = 0; i < g_songs.size(); i++) if (side_shown(g_songs[i]) && song_matches(g_songs[i], key)) m.push_back((int)i);
 	if (m.empty()) {
 		g_toast = std::string(tr(TEXT_SEARCH_NOT_FOUND)) + ": " + buf;
 		g_toast_until = sys_time() + 2.5;
@@ -1482,6 +1500,7 @@ static void build_nav_rows(std::vector<Row>& rows) {
 	int prev_genre = -2;
 	bool song_visible = true;
 	for (int i : g_order) {
+		if (!side_shown(g_songs[i])) continue;
 		int g = g_songs[i].genre;
 		if (g != prev_genre) {
 			prev_genre = g;
@@ -1532,6 +1551,7 @@ static int pick_random_song(int id) {
 	else if (id == -3) { fav_refresh(); pool = g_fav_ids; }
 	else {
 		for (int i = 0; i < (int)g_songs.size(); i++) {
+			if (!side_shown(g_songs[i])) continue;
 			if (id == -1) { pool.push_back(i); continue; }
 			for (int g = g_songs[i].genre; g >= 0; g = g_genres[g].parent) if (g == id) { pool.push_back(i); break; }
 		}
@@ -1548,6 +1568,95 @@ static int pick_random_song(int id) {
 static void available_courses(const SongEntry& s, std::vector<int>& out) {
 	out.clear();
 	for (int i = 0; i < COURSE_NUM; i++) if (s.course[COURSE_ORDER[i]]) out.push_back(COURSE_ORDER[i]);
+}
+
+std::string select_current_dir() {
+	std::vector<Row> nav;
+	build_nav_rows(nav);
+	if (g_cursor < 0 || g_cursor >= (int)nav.size()) return g_root_dir;
+	if (nav[g_cursor].kind == ROW_SONG) return g_songs[nav[g_cursor].id].dir;
+	if (nav[g_cursor].kind == ROW_GENRE) return g_genres[nav[g_cursor].id].path;
+	return g_root_dir;
+}
+
+void select_rescan() {
+	if (g_bg_thread == NULL) select_bg_verify_start();
+}
+
+void select_set_side(int side) {
+	if (side == g_opt.side) return;
+	const std::string key = select_current_key();
+	g_opt.side = side;
+	count_genre_songs();
+	g_query.clear();		// 検索の結果も変わるので、一覧に戻る
+	g_matches.clear();
+	g_course_mode = false;
+	g_course_cursor = 0;
+	g_scroll_init = false;
+	select_restore(key);	// 見えなくなった曲なら、select_update がカーソルを範囲に収める
+}
+
+bool select_pick_endless(int* song_id, int* course) {
+	const int before = *song_id;	// 同じ曲を続けて選ばない
+	std::vector<int> pool;
+	for (int i = 0; i < (int)g_songs.size(); i++) {
+		if (!side_shown(g_songs[i]) || g_songs[i].wave.empty()) continue;
+		for (int c = COURSE_EASY; c <= COURSE_EDIT; c++) if (g_songs[i].course[c]) { pool.push_back(i); break; }
+	}
+	if (pool.empty()) return false;
+	if (pool.size() > 1) pool.erase(std::remove(pool.begin(), pool.end(), before), pool.end());
+	*song_id = pool[rand() % pool.size()];
+	for (int c = COURSE_EASY; c <= COURSE_EDIT; c++) if (g_songs[*song_id].course[c]) *course = c;
+	return true;
+}
+
+int select_current_song(int* course) {
+	std::vector<Row> nav;
+	build_nav_rows(nav);
+	if (g_cursor < 0 || g_cursor >= (int)nav.size() || nav[g_cursor].kind != ROW_SONG) return -1;
+	std::vector<int> cs;
+	available_courses(g_songs[nav[g_cursor].id], cs);
+	if (course) *course = g_course_mode && g_course_cursor < (int)cs.size() ? cs[g_course_cursor] : -1;
+	return nav[g_cursor].id;
+}
+
+static std::vector<SongEntry> g_edited;	// 譜面エディタで書き換えた曲(裏の確認が前の内容を読んでいた時のため、一覧を入れ替えた後にも反映する)
+static void edited_apply(const SongEntry& s) {
+	for (SongEntry& e : g_songs) if (e.file == s.file && e.dir == s.dir) {
+		const int genre = e.genre;		// ジャンルはフォルダで決まるので変わらない
+		e = s;
+		e.genre = genre;
+		song_localize(e);
+	}
+	g_order_dirty = true;
+}
+void select_song_edited(const SongEntry& s) {
+	(g_bg_thread == NULL ? g_rescan : g_rescan_next).insert(path_join(s.dir, s.file));	// 裏で読んでいる間は触らず、終わってから確かめ直す
+	bool found = false;
+	for (SongEntry& e : g_edited) if (e.file == s.file && e.dir == s.dir) { e = s; found = true; }
+	if (!found) g_edited.push_back(s);
+	bool listed = false;
+	for (const SongEntry& e : g_songs) if (e.file == s.file && e.dir == s.dir) { listed = true; break; }
+	const std::string key = path_join(s.dir, s.file);
+	const int cur = select_current_song(NULL);
+	if (!listed) { g_goto_key = key; g_goto_from = select_current_key(); }
+	edited_apply(s);
+	count_genre_songs();
+	if (listed && !(cur >= 0 && g_songs[cur].file == s.file && g_songs[cur].dir == s.dir)) select_restore(key);	// 開いた曲とは別の譜面を作った・直した
+	select_replay_changed();
+}
+
+// ---- リプレイがあるか(コースを選んでいる曲だけを調べる)
+static int g_rep_song = -1;
+static unsigned g_rep_mask = 0;
+void select_replay_changed() { g_rep_song = -1; }
+static bool has_replay(int id, int course) {
+	if (g_rep_song != id) {
+		g_rep_song = id;
+		g_rep_mask = 0;
+		for (int c = 0; c < COURSE_NUM; c++) if (g_songs[id].course[c] && replay_exists(g_songs[id], c)) g_rep_mask |= 1u << c;
+	}
+	return (g_rep_mask >> course) & 1;
 }
 
 // ---- 前回選んでいた曲の保存・復元
@@ -1826,7 +1935,7 @@ static void draw_select_screen(const std::vector<Row>& nav, const std::vector<in
 					if (csel) draw_round_rect(x + 6, cy, w - 12, COURSE_H - 2, 6, 0xFFFFFF, 0.14f);
 					if (csel) ui_tri_right(x + 12, cy + 6, 9, UI_GOLD);
 					draw_round_rect(x + 26, cy + 3, 92, 15, 7.5f, ui_course_color(co));
-					draw_text_fit(x + 72, cy + 4, 0.4f, UI_TEXT, tr(course_text(co)), 86, ALIGN_CENTER);
+					draw_text_fit(x + 72, cy + 4, 0.4f, UI_TEXT, tr(co == COURSE_DAN && s.endless ? TEXT_ENDLESS : course_text(co)), 86, ALIGN_CENTER);
 					level_bar(x + 130, cy + 6.5f, co, s.level[co]);
 					if (sc) {
 						ui_crown(x + 254, cy + 11, 7, sc->crown[co]);
@@ -1854,7 +1963,7 @@ static void draw_select_screen(const std::vector<Row>& nav, const std::vector<in
 	}
 
 	if (g_query.empty()) {
-		snprintf(buf, sizeof(buf), "%d %s", (int)g_songs.size(), tr(TEXT_SONGS_FOUND));
+		snprintf(buf, sizeof(buf), "%d %s", g_shown_songs, tr(TEXT_SONGS_FOUND));
 		ui_header(TOP_WIDTH, NULL, buf);
 		draw_title_version();
 		if (select_bg_busy()) {		// 裏で曲フォルダを確認している間(追加・変更が見つかったら「更新中」)
@@ -1886,6 +1995,7 @@ static void draw_select_screen(const std::vector<Row>& nav, const std::vector<in
 		int hn = 0;
 		// 決定(A)と戻る(B)は見ればわかるので出さない
 		if (!g_course_mode) { keys[hn] = "Y"; labels[hn++] = tr(TEXT_SEARCH); }
+		else if (nav[g_cursor].kind == ROW_SONG && g_course_cursor < (int)courses.size() && has_replay(nav[g_cursor].id, courses[g_course_cursor])) { keys[hn] = "Y"; labels[hn++] = tr(TEXT_REPLAY); }
 		keys[hn] = "X"; labels[hn++] = tr(TEXT_FAVORITES);
 		if (!g_course_mode) { keys[hn] = "←→/L/R"; labels[hn++] = tr(TEXT_HINT_SKIP); }	// 左右でも 5 曲ずつ動く
 		if (g_query.empty()) { keys[hn] = "SELECT"; labels[hn++] = tr(TEXT_HINT_CLOSE); }
@@ -2029,6 +2139,14 @@ int select_update(u32 kDown, u32 kRepeat, int* song_id, int* course) {
 		}
 		se_play(SOUND_DON);
 	}
+	else if ((kDown & KEY_Y) && g_course_mode && nav[g_cursor].kind == ROW_SONG && !courses.empty()) {	// リプレイを見る
+		if (has_replay(nav[g_cursor].id, courses[g_course_cursor])) {
+			*song_id = nav[g_cursor].id;
+			*course = courses[g_course_cursor];
+			result = SELRESULT_REPLAY;
+			se_play(SOUND_DON);
+		}
+	}
 	else if ((kDown & KEY_Y) && !g_course_mode) {
 		g_search_request = true;
 		se_play(SOUND_DON);
@@ -2106,6 +2224,7 @@ int select_update(u32 kDown, u32 kRepeat, int* song_id, int* course) {
 // 新しい一覧を選曲画面に入れる。カーソルの曲と開いていたジャンルはそのまま残す
 static void apply_list(std::vector<SongEntry>& songs, std::vector<Genre>& genres, bool final_list, bool prepared = false) {
 
+	select_replay_changed();	// 曲の番号が変わる
 	std::string key = select_current_key();
 	// カーソルの曲が消えていた時は、その曲の入っていたジャンルの見出しへ
 	std::string fallback;
@@ -2126,6 +2245,7 @@ static void apply_list(std::vector<SongEntry>& songs, std::vector<Genre>& genres
 	g_genres.swap(genres);
 	std::vector<SongEntry>().swap(songs);
 	std::vector<Genre>().swap(genres);
+	for (const SongEntry& s : g_edited) edited_apply(s);
 	finish_list(prepared);
 	for (size_t i = 0; i < g_genres.size(); i++)
 		for (size_t k = 0; k < opened.size(); k++) if (g_genres[i].path == opened[k]) g_genres[i].opened = true;
@@ -2158,6 +2278,22 @@ const SongEntry& select_fresh_song(const SongEntry& s) {
 	return s;
 }
 
+// 譜面エディタで作った曲が一覧に入っていれば、カーソルを合わせる(key は、一覧を入れ替える前のカーソル)
+static void goto_new_song(const std::string& key) {
+	if (g_goto_key.empty()) return;
+	if (key != g_goto_from) { g_goto_key.clear(); return; }
+	select_restore(g_goto_key);
+	if (select_current_key() == g_goto_key) { g_goto_key.clear(); g_snap_key = select_current_key(); }
+}
+
+// 裏の確認の間に書き換えられた譜面があれば、もう一度確かめる
+static void rescan_again() {
+	if (g_rescan_next.empty()) return;
+	g_rescan.insert(g_rescan_next.begin(), g_rescan_next.end());
+	g_rescan_next.clear();
+	select_rescan();
+}
+
 bool select_bg_poll() {
 
 	if (g_bg_thread == NULL) return false;
@@ -2186,6 +2322,7 @@ bool select_bg_poll() {
 	if (!g_bg_changed && !g_bg_incremental) {
 		std::vector<SongEntry>().swap(g_bg_songs);
 		std::vector<Genre>().swap(g_bg_genres);
+		rescan_again();
 		return false;
 	}
 	std::string key = select_current_key();
@@ -2193,8 +2330,10 @@ bool select_bg_poll() {
 	double t0 = sys_time();
 #endif
 	apply_list(g_bg_songs, g_bg_genres, true, g_bg_lang == g_opt.lang);
+	goto_new_song(key);
 	SCANLOG_MSG("final apply %.1fms", (sys_time() - t0) * 1000);
 	g_list_updated_until = sys_time() + 3.0;
 	SCANLOG_MSG("swap applied songs=%d genres=%d key_before=%s key_after=%s", (int)g_songs.size(), (int)g_genres.size(), key.c_str(), select_current_key().c_str());
+	rescan_again();
 	return true;
 }

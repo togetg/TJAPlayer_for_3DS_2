@@ -57,11 +57,20 @@ enum SELECT_RESULT {
 	SELRESULT_NONE = 0,
 	SELRESULT_START,
 	SELRESULT_EXIT,
+	SELRESULT_REPLAY,	// 前に遊んだ演奏を再生する
 };
 
 // 上画面に選曲リストを描画し入力を処理する
 int select_update(u32 kDown, u32 kRepeat, int* song_id, int* course);
 void select_reset_course_mode();
+void select_set_side(int side);		// SIDE: の書かれた曲のうち、出すものを変える(SIDE_SHOW)
+// 全曲から、エンドレスで遊ぶ 1 曲を選ぶ(コースはその曲でいちばん難しいもの)。無ければ false
+bool select_pick_endless(int* song_id, int* course);
+int select_current_song(int* course);	// カーソルの曲の番号(曲の上でなければ -1)。course: コースを選んでいればそれ、いなければ -1
+void select_song_edited(const SongEntry& s);	// 譜面エディタで書き換えた曲を、一覧に反映する(s は読み直したもの)
+void select_rescan();				// 曲フォルダを裏で確かめ直す(譜面エディタで作った譜面を一覧に入れる)
+std::string select_current_dir();	// カーソルの曲(ジャンル)のフォルダ
+void select_replay_changed();		// リプレイが増えたかもしれない(次に調べ直す)
 // 検索のキーボードを開く必要があれば開く(描画フレームの外で呼ぶこと)
 bool select_handle_search();	// 検索のキーボード(描画フレームの外で呼ぶ)。開いたら true
 void select_preview_stop();
