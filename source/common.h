@@ -125,6 +125,7 @@ enum SPRITE_KND {
 	SPRITE_COUNT_1,	// 再開のカウントダウンの数字 1〜3(影つき)
 	SPRITE_COUNT_2, SPRITE_COUNT_3,
 	SPRITE_UI_HEART, SPRITE_UI_HEART_L,	// お気に入りのハート(白。色を付けて描く)
+	SPRITE_DENDEN, SPRITE_DENDEN_ANIM, SPRITE_DENDEN_HIT_DON, SPRITE_DENDEN_HIT_KA,	// でんでん太鼓(口を閉じる/開ける/ドン・カッで玉が振れた所)
 	SPRITES_NUMBER,
 	// 本体には絵が無く、ノーツのスキンにある時だけ使うもの(導火線連打。無ければプログラムで描く)
 	SPRITE_FUSE = SPRITES_NUMBER, SPRITE_FUSE_ANIM, SPRITE_FUSE_INT, SPRITE_FUSE_END,
