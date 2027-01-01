@@ -8,6 +8,7 @@ In TJAPlayer for 3DS 2, the look of the character, dancers, notes and background
 - [Note Skins](#note-skins): just add images with the specified names
 - [Background Skins](#background-skins): just add images with the specified names
 - [Drum Sounds](#drum-sounds): just add the Don and Ka sounds
+- [Sound Effects and Combo Voices](#sound-effects-and-combo-voices): just add sounds with the specified names
 - [Character and Dancer Skins](#character-and-dancer-skins): made from an image and a text file that describes the motions
 
 Ready-to-use samples are available in [skin_sample](../skin_sample/). Copy the `theme2` folder from it into the `tjafiles` folder on the SD card and they will work as they are. The easiest way to start is to redraw one of the samples.
@@ -86,12 +87,15 @@ Add `.png` to the names in the table to get the file names (for example, `don.pn
 | `kadon` | Kadon (purple note) | 40×40 |
 | `bomb` | Bomb | 30×31 |
 | `fuse` / `fuse_int` / `fuse_end` | Fuse roll head / body / end (the body and end must both be present) | 30×30 / 10×26 / 26×26 |
+| `denden` | Den-den daiko (hand drum) note | 46×46 |
+| `denden_hit_don` / `denden_hit_ka` | The den-den daiko when hit with Don / Ka | 46×46 |
 | `judge_face_perfect` / `judge_face_nice` | Face shown in the judge circle when you hit a note (GOOD / OK) | 34×34 |
 | `judge_face_big_perfect` / `judge_face_big_nice` | Face shown in the judge circle when you hit a big note (GOOD / OK) | 48×48 |
 | `kusu_1000` / `kusu_1200` / `kusu_5000` / `kusu_6000` | Points shown when a kusudama is broken | 156×48 to 184×54 |
 
 - Images can be any size up to 200×200. They are not scaled; the center of the image is placed at the position of the note.
 - If there is no `fuse`, the default clock image is used.
+- If you add only `denden`, it is also shown when the note is hit.
 
 ### Changing Faces
 
@@ -99,7 +103,7 @@ If you add the following images, the faces on the notes change with your combo. 
 
 | Name | When it is shown |
 | --- | --- |
-| `don_anim` / `katsu_anim` / `roll_start_anim` / `balloon_face_anim` / `big_don_anim` / `big_katsu_anim` / `big_roll_start_anim` / `kadon_anim` | At 50 combo or more, alternating with the original image in time with the beat |
+| `don_anim` / `katsu_anim` / `roll_start_anim` / `balloon_face_anim` / `big_don_anim` / `big_katsu_anim` / `big_roll_start_anim` / `kadon_anim` / `denden_anim` | At 50 combo or more, alternating with the original image in time with the beat |
 | `don_ex` / `katsu_ex` / `roll_start_ex` / `balloon_face_ex` | At 300 combo or more |
 | `fuse_anim` | Alternates with `fuse` while you are hitting a fuse roll |
 
@@ -170,6 +174,33 @@ Put the following files in `sdmc:/tjafiles/theme2/tone/<sound folder>/`. There i
 - The format is Ogg Vorbis.
 - You can use just one of them; the default sound is used for the missing one.
 - Silence at the start of a sound causes a delay between your hit and the sound, so trim it off.
+
+## Sound Effects and Combo Voices
+
+Unlike skins, sound effects and combo voices are not divided into folders. Put them directly in the locations below. The format is Ogg Vorbis.
+
+### Sound Effects
+
+Put the files in `sdmc:/tjafiles/theme2/se/` and turn "Custom sound effects" ON in the "Detail" tab of the options. For the list of files, see ["Sound Effects" in the README](../README_en.md#sound-effects). The following two behave differently when the file is missing.
+
+| File | When it plays |
+| --- | --- |
+| `dendenbreak.ogg` | A den-den daiko note is completed (if missing, the balloon pop sound is used). Also used when a kusudama is broken |
+| `section.ogg` | `#SECTION` is passed in a chart with branches (if missing, nothing plays) |
+
+### Combo Voices
+
+Put the files in `sdmc:/tjafiles/theme2/se/combo/` and turn "Combo voice" ON in the "Detail" tab of the options. They play as your combo grows. There are no default sounds; only the files you add are used.
+
+| File | When it plays |
+| --- | --- |
+| `50combo.ogg` | 50 combo |
+| `100combo.ogg`, `200combo.ogg` to `2000combo.ogg` | Every 100 combo (up to 2000) |
+| `3000combo.ogg`, `4000combo.ogg` to `10000combo.ogg` | Every 1000 combo (up to 10000) |
+| `comboover.ogg` | Every 1000 combo from 11000 |
+| `fullcombo.ogg` | The song ends with a Full Combo or Donda Full Combo |
+
+- Files with `meka` instead of `combo` in the name (`50meka.ogg`, `mekaover.ogg`, `fullmeka.ogg` and so on) are used in auto play. If they are missing, the sounds in the table above are used in auto play as well.
 
 ## Character and Dancer Skins
 
@@ -249,6 +280,7 @@ As a guide, use a `beat` of 2 to 4 for motions with few frames, or around 40 for
 | `balloon_ng_fx` | The unpopped balloon deflating (shown in front, together with `balloon_ng`) | Once |
 | `kusudama` | While hitting a kusudama | Loop |
 | `kusudama_hit` / `kusudama_ok` / `kusudama_ng` | When a kusudama is hit / broken / not broken | Once |
+| `denden` | While spinning in the whirlwind of a denden drum (frames for one full turn; if left out, `gogo` is spun instead) | Loop |
 
 The following names are used for display positions.
 
