@@ -417,6 +417,7 @@ struct SubSong { SongEntry song; int course; };
 static bool merge_songs(const std::vector<SubSong>& list, const ChartOption& opt, Chart& out) {
 
 	double cur = 0;
+	uint32_t tdef0 = 0;		// 前の曲までの TempoPoint の数
 	for (size_t k = 0; k < list.size() && k < 64; k++) {
 		Chart c;
 		if (!tja_load_chart(list[k].song, list[k].course, opt, c)) return false;
@@ -466,7 +467,7 @@ static bool merge_songs(const std::vector<SubSong>& list, const ChartOption& opt
 
 		const BeatPos b0 = beat_at(out.tempo, start, out.bpm), b1 = beat_at(c.tempo, 0, c.bpm);
 		const double db = b0.re - b1.re, dbi = b0.im - b1.im, dpure = b0.pure - b1.pure;
-		const uint32_t def0 = (uint32_t)out.notes.size();
+		const uint32_t def0 = (uint32_t)out.notes.size(); const uint16_t dr0 = (uint16_t)out.drift.size(); const uint32_t tcount = (uint32_t)c.tempo.size();
 		for (size_t i = 0; i < c.notes.size(); i++) {
 			Note n = c.notes[i];
 			n.time += start; n.end_time += start;
@@ -475,9 +476,12 @@ static bool merge_songs(const std::vector<SubSong>& list, const ChartOption& opt
 			n.seg = (uint8_t)k;
 			n.sec += sb;
 			n.def += def0;
+			if (n.drift) n.drift += dr0;
+			if (n.end_drift) n.end_drift += dr0;
+			n.tempo += tdef0; n.end_tempo += tdef0;
 			out.notes.push_back(n);
 		}
-		for (size_t i = 0; i < c.bars.size(); i++) { BarLine b = c.bars[i]; b.time += start; if (b.time > seg_end) continue; b.beat += db; b.beat_i += (float)dbi; b.sec += sb; out.bars.push_back(b); }
+		for (size_t i = 0; i < c.bars.size(); i++) { BarLine b = c.bars[i]; b.time += start; b.from += start; b.until += start; if (b.time > seg_end) continue; b.beat += db; b.beat_i += (float)dbi; b.sec += sb; if (b.drift) b.drift += dr0; b.tempo += tdef0; out.bars.push_back(b); }
 		for (size_t i = 0; i < c.events.size(); i++) { ChartEvent e = c.events[i]; e.time = std::min(e.time + start, seg_end); e.sec += sb; if (e.type == EVENT_NEXTSONG) e.song = (uint8_t)k; out.events.push_back(e); }
 		for (size_t i = 0; i < c.branches.size(); i++) {
 			BranchPoint b = c.branches[i];
@@ -485,10 +489,13 @@ static bool merge_songs(const std::vector<SubSong>& list, const ChartOption& opt
 			b.sec += sb;
 			out.branches.push_back(b);
 		}
-		for (size_t i = 0; i < c.tempo.size(); i++) { TempoPoint t = c.tempo[i]; t.time += start; if (t.time > seg_end) continue; t.beat += db; t.beat_i += dbi; t.pure_beat += dpure; t.sec += sb; out.tempo.push_back(t); }
+		for (size_t i = 0; i < c.tempo.size(); i++) { TempoPoint t = c.tempo[i]; t.time += start; if (t.time > seg_end) continue; t.beat += db; t.beat_i += dbi; t.pure_beat += dpure; t.sec += sb; t.def += tdef0; if (t.next_def != 0xFFFFFFFF) { t.next_def += tdef0; t.next_time += start; } out.tempo.push_back(t); }
 		for (size_t i = 0; i < c.jpos.size(); i++) { JposMove j = c.jpos[i]; j.time = std::min(j.time + start, seg_end); j.sec += sb; out.jpos.push_back(j); }
 		for (size_t i = 0; i < c.lyrics.size(); i++) { Lyric l = c.lyrics[i]; l.time = std::min(l.time + start, seg_end); l.sec += sb; out.lyrics.push_back(l); }
 		if (c.has_branch) out.has_branch = true;
+		if (c.rewind) out.rewind = true;
+		for (std::vector<float>& d : c.drift) { d.insert(d.begin(), tdef0, 0.0f); out.drift.push_back(d); }
+		tdef0 += tcount;
 
 		if (last && c.end_time > -1e8) out.end_time = start + c.end_time;	// 終わりの演出は、最後の曲の #END に合わせる
 		double end = c.last_time;
