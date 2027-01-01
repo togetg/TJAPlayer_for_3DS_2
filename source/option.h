@@ -70,6 +70,17 @@ enum SORT_KND {
 	SORT_NUM,
 };
 
+// SIDE: の書かれた曲を、選曲画面に出すか
+enum SIDE_SHOW {
+	SIDE_SHOW_BOTH = 0,
+	SIDE_SHOW_NORMAL,	// 表の曲だけ(SIDE:Ex の曲を出さない)
+	SIDE_SHOW_EX,		// 裏の曲だけ(SIDE:Normal の曲を出さない)
+	SIDE_SHOW_NUM,
+};
+
+#define AUTO_ROLL_DEFAULT 15	// オートの連打の速さ(回/秒)
+#define AUTO_ROLL_MAX 60
+
 struct Options {
 	int lang;
 	int song_sort;		// 選曲画面の並べ替え(SORT_KND)
@@ -122,6 +133,14 @@ struct Options {
 	double judge_perfect;
 	double judge_nice;
 	double judge_bad;
+	double judge_adj;		// 判定調整(秒。+ なら、早めに叩いたものを良の中心にする)。譜面や音の位置は変えない
+	int compat;				// 譜面の互換(0:自動 1:太鼓さん次郎 2:太鼓さん次郎2 3:OpenTaiko)
+	bool fix_scroll;		// はやさ固定(#SCROLL・#HISPEED などを使わない)
+	int auto_roll;			// オートの連打の速さ(回/秒。0 = 連打しない)
+	int side;				// 選曲画面に出す曲(SIDE_SHOW)
+	bool combo_voice;		// コンボボイス(sdmc:/tjafiles/theme2/se/combo/)
+	bool replay_save;		// 遊び終わった演奏をリプレイとして残す
+	bool no_sleep;			// 演奏中は、ふたを閉じてもスリープしない
 	int keymap[KEYMAP_NUM];
 	std::string last_song;	// 前回選んでいた曲(TJA のパス)。ジャンル見出しなら "genre:" + フォルダのパス
 };
@@ -140,6 +159,7 @@ void option_draw(const touchPosition& tp, u32 kDown);
 void option_apply_volume();	// 設定の音量を音に反映する
 bool option_handle_input();
 bool option_calib_requested();
+bool option_editor_requested();	// 譜面エディタを開くのがタッチされた(読むと戻る)
 unsigned option_menu_keys();	// 開いている一覧が使っているボタン(選曲には渡さない)
 bool option_input_pending();	// 数値入力のキーボードを開く予定がある	// オフセット調整の開始がタッチされた(読むと戻る)	// 数値入力のキーボード(描画フレームの外で呼ぶ)。開いたら true
 
@@ -320,6 +340,29 @@ enum TEXT_KND {
 	TEXT_TOUCH2_HINT,
 	TEXT_TONE_VOLUME,
 	TEXT_MUSIC_VOLUME,
+	TEXT_FIX_SCROLL,
+	TEXT_AUTO_ROLL,
+	TEXT_JUDGE_ADJ,
+	TEXT_JUDGE_ADJ_HINT,
+	TEXT_SIDE,			// 表裏(SIDE:)と、その選択肢(SIDE_SHOW の順)
+	TEXT_SIDE_BOTH,
+	TEXT_SIDE_NORMAL,
+	TEXT_SIDE_EX,
+	TEXT_COMBO_VOICE,
+	TEXT_REPLAY,
+	TEXT_REPLAY_SAVE,
+	TEXT_REPLAY_CHANGED,
+	TEXT_ENDLESS,
+	TEXT_ENDLESS_NO,	// %d 曲目
+	TEXT_ENDLESS_CLEAR,	// %d 曲クリア
+	TEXT_EDITOR,
+	TEXT_EDITOR_OPEN,
+	TEXT_EDITOR_FORMAT,
+	TEXT_NO_SLEEP,
+	TEXT_BC_COMBO,		// 分岐の条件: 今のコンボ数
+	TEXT_COMPAT,		// 譜面の互換と、その選択肢
+	TEXT_COMPAT_AUTO,
+	TEXT_COMPAT_JIRO,
 	TEXT_NUM,
 };
 
