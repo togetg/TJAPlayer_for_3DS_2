@@ -2,6 +2,7 @@
 #include "util.h"
 #include "option.h"
 #include <algorithm>
+#include <map>
 #include <ctype.h>
 
 #define MAX_NOTES_PER_CHART 60000
@@ -24,7 +25,7 @@ int tja_parse_course(const std::string& value) {
 
 	std::string v = trim(value);
 	if (v.size() == 1 && v[0] >= '0' && v[0] <= '4') return v[0] - '0';
-	if (v == "6" || equals_ci(v, "Dan")) return COURSE_DAN;
+	if (v == "6" || equals_ci(v, "Dan") || equals_ci(v, "EndlessDan")) return COURSE_DAN;
 	if (v == "5" || equals_ci(v, "Tower")) return COURSE_TOWER;
 	if (equals_ci(v, "Easy")) return COURSE_EASY;
 	if (equals_ci(v, "Normal")) return COURSE_NORMAL;
@@ -32,6 +33,15 @@ int tja_parse_course(const std::string& value) {
 	if (equals_ci(v, "Oni")) return COURSE_ONI;
 	if (equals_ci(v, "Edit") || equals_ci(v, "Ura")) return COURSE_EDIT;
 	return COURSE_ONI;	// 知らない名前・空はおに(OpenTaiko と同じ)
+}
+
+// COURSE:EndlessDan(合格条件を満たす間、全曲から選んだ曲を続けて遊ぶ)
+static bool is_endless_course(const std::string& value) { return equals_ci(trim(strip_comment(value)), "EndlessDan"); }
+
+// SIDE: 1 / Normal = 表、2 / Ex = 裏、ほかは両方
+static uint8_t parse_side(const std::string& value) {
+	const std::string v = trim(strip_comment(value));
+	return v == "1" || equals_ci(v, "Normal") ? 1 : v == "2" || equals_ci(v, "Ex") ? 2 : 3;
 }
 
 static std::string strip_subtitle_prefix(const std::string& s) {
@@ -73,6 +83,8 @@ bool tja_scan(SongEntry& song) {
 	song.subtitle.clear();
 	song.wave.clear();
 	song.genre_name.clear();
+	song.side = 3;
+	song.endless = false;
 
 	std::string raw;
 	if (!read_whole_file(path_join(song.dir, song.file), raw, MAX_TJA_FILE_SIZE)) return false;
@@ -128,7 +140,7 @@ bool tja_scan(SongEntry& song) {
 		// OpenTaiko の言語別の曲名(TITLEJA / SUBTITLEEN / TITLEZH_TW …)。全部の言語のものを覚えておく
 		bool is_sub_loc = key.size() > 8 && key.compare(0, 8, "SUBTITLE") == 0;
 		bool is_title_loc = !is_sub_loc && key.size() > 5 && key.compare(0, 5, "TITLE") == 0;
-		if (key != "TITLE" && key != "SUBTITLE" && key != "WAVE" && key != "COURSE" && key != "LEVEL" && key != "DEMOSTART" && key != "GENRE" &&
+		if (key != "TITLE" && key != "SUBTITLE" && key != "WAVE" && key != "SIDE" && key != "COURSE" && key != "LEVEL" && key != "DEMOSTART" && key != "GENRE" &&
 			key != "MAKER" && key.compare(0, 13, "NOTESDESIGNER") != 0 && !is_sub_loc && !is_title_loc) continue;
 		if (!utf8) value = sjis_to_utf8(value.data(), value.size());
 		if (is_title_loc) { std::string v = trim(value); if (!v.empty()) loc_add(song.loc, 'T', key.substr(5), v); continue; }
@@ -147,7 +159,9 @@ bool tja_scan(SongEntry& song) {
 			}
 			course = c;
 			seen_course = true;
+			if (is_endless_course(value)) song.endless = true;
 		}
+		else if (key == "SIDE") song.side = parse_side(value);
 		else if (key == "LEVEL") {
 			level = (int)parse_double(strip_comment(value), 0);
 			if (level < 0) level = 0;
@@ -255,6 +269,17 @@ namespace {
 
 struct ParseState {
 	double time;
+	double bpm_time;			// 直前の #BPMCHANGE か、それのあった小節の終わりの時刻(次郎の方式で時刻を切り捨てる基準)
+	double last_time, last_beat, last_beat_i, last_pure;	// 1つ前の文字の時刻と拍
+	size_t stop_tempo;			// 最後に #DELAY で止めた所(chart.tempo の番号)と、止まり終わる時刻
+	double stop_end;
+	bool bpm_changed;			// この小節に #BPMCHANGE があった
+	// 次郎2: #DELAY で止まり始める時刻を決めるための物
+	double measure_start, measure_reach;	// 今の小節の始まりと、そこまでに進んだいちばん先の時刻
+	double last_start, last_reach;			// 1つ前の文字・命令があった小節の、同じ物
+	double reach;							// 進んだいちばん先の時刻(時間が巻き戻っても減らない)
+	bool in_head, first_char, last_first;	// 小節の頭の命令の所か / 小節の最初の文字か / 1つ前の物が、長さのある小節の最初の物か
+	double hold;				// #DELAY で止めてから時間を戻した時の、戻す前の時刻。ここまでは画面が止まったまま
 	double beat;				// 譜面の先頭からの位置(16分音符 = 1。DELAY も含む。#HISPEED の分だけ速く・遅く進む)
 	double beat_i;				// その虚数部
 	double pure_beat;			// #HISPEED を含めない拍
@@ -268,6 +293,9 @@ struct ParseState {
 	double hs_re, hs_im;		// OpenTaiko #HISPEED(複素数。HBSCROLL/BMSCROLL では拍の進む速さ、NMSCROLL では SCROLL に掛ける)
 	bool doron;					// OpenTaiko #ENABLEDORON
 	bool gogo;					// #GOGOSTART 〜 #GOGOEND の中
+	bool dummy;					// #DUMMYSTART 〜 #DUMMYEND の中
+	bool jumped;				// #DELAY で、今の BPM の始まりより前へ戻した
+	bool last_jumped;			// 1つ前の文字が、その戻した所にある
 	double last_measure_start;	// 直前に始まった小節の開始時刻
 	bool has_measure;
 	int smode;					// 今のスクロールの方式(SCROLL_MODE)
@@ -346,11 +374,14 @@ public:
 		for (int i = 0; i < 4; i++) def[i] = balloon_def[i] > 0 && balloon_def[i] == mx;
 		balloon_common = (!def[BRANCH_N] && !def[BRANCH_E] && !def[BRANCH_M]) || (def[BRANCH_N] && def[0]);
 		if (!balloon_common && def[0]) balloon[BRANCH_N] = balloon[0];
-		st.time = 0;
+		st.time = st.bpm_time = 0;
+		st.stop_tempo = 0; st.stop_end = st.hold = -1e18; st.bpm_changed = st.jumped = st.last_jumped = false;
+		st.measure_start = st.measure_reach = st.last_start = st.last_reach = st.reach = 0; st.in_head = true; st.first_char = false; st.last_first = false;
+		st.last_time = st.last_beat = st.last_beat_i = st.last_pure = 0;
 		st.beat = st.beat_i = st.pure_beat = 0;
 		st.bpm = c.bpm > 0 ? c.bpm : 120.0;
-		st.scroll = c.headscroll;
-		st.scroll_y = 0;
+		st.scroll = opt.fix_scroll ? 1.0 : c.headscroll;
+		st.scroll_y = 0; scrolls.clear();
 		st.measure = 1.0;
 		st.barline = true;
 		st.dir = 0;
@@ -358,6 +389,7 @@ public:
 		st.hs_re = 1; st.hs_im = 0;
 		st.doron = false;
 		st.gogo = false;
+		st.dummy = false;
 		st.smode = c.scroll_mode;	// 譜面の前に書いた #HBSCROLL など
 		senote_fix = -1;
 		seg = 0;
@@ -366,6 +398,7 @@ public:
 		st.has_measure = false;
 		last_roll_end = sec_last_measure = -1e18;
 		branch = BRANCH_COMMON;
+		delays.clear(); delay_lag = 0; delay_last = false;
 		in_branch_section = false;
 		branch_parsed = false;
 		finished = false;
@@ -432,6 +465,7 @@ public:
 
 		if (finished) return;
 		finished = true;
+		chart.tempo[cur_tempo].fwd = 1e18;	// 譜面が終わった後もそのまま進む
 		for (int i = 0; i < 4; i++) {	// 閉じられていない連打
 			if (roll[i] >= 0) {
 				Note& r = chart.notes[roll[i]];
@@ -441,14 +475,331 @@ public:
 			}
 			roll[i] = -1;
 		}
+		if (chart.compat == 0) return;
+		if (jiro2 && !drift_refs.empty()) build_jiro2();
+		else { calc_drift(); limit_bars(); }
 	}
 
+	bool jiro2 = false;		// 次郎2 の方式で拍を決める(#HISPEED・段位道場・分岐の中で BPM などが変わる譜面では使わない)
+
 private:
+	// 次郎は BPM が変わるごとに、流れた距離をドット単位に切り捨てて足していく。4 拍の距離は 420 × SCROLL ドットで、これも整数に切り捨てる
+	// (0.1 より小さい SCROLL は、切り捨てると割合が大きく変わるのでそのまま使う)。
+	// SCROLL がとても小さい音符では 1 ドットが何小節分にもなり、BPM を何百回も変える譜面では見た目が大きく変わるので、同じだけずらす
+	void calc_drift() {
+		auto width = [](float scroll) {
+			const double px = 420.0 * scroll;
+			return (fabs(scroll) < 0.1f ? px : trunc(px + (px < 0 ? -1e-3 : 1e-3))) / 16.0;
+		};	// 16分音符 1 つ分のドット数
+		auto fit = [&](float& bms, float scroll) { bms = (float)(bms * (width(scroll) / (420.0 / 16.0 * scroll))); };
+		std::vector<TempoPoint>& tp = chart.tempo;
+		for (size_t i = tp.size(), nx = tp.size(); i-- > 0; ) {
+			if (nx < tp.size()) { tp[i].next_time = tp[nx].time; tp[i].next_def = tp[nx].def; }
+			if (tp[i].bpmchange) nx = i;
+		}
+		// 次郎では、音符の拍と BPM は書いた所ではなく、その時刻に使われている(いちばん後に書かれた)BPM の所から決まる。
+		// 時間が巻き戻る所だけで変わる
+		auto active = [&](size_t own, double t, int br) {
+			size_t best = own;
+			for (size_t i = tp.size(); i-- > own + 1; ) {
+				const TempoPoint& p = tp[i];
+				if (p.stop || (p.branch != BRANCH_COMMON && p.branch != br)) continue;
+				const double E = 1e-7;
+				if (p.back > E ? (t > p.time - p.back + E && t < p.time + E) : (t > p.time - E && t < p.time + p.fwd - E)) { best = i; break; }
+			}
+			return best;
+		};
+		auto beat_of = [&](size_t i, double t) { return tp[i].beat + (t - tp[i].time) * tp[i].bpm / 15.0 * tp[i].hs_re; };
+		auto speed_of = [&](size_t i, float scroll) { return (float)(NOTES_AREA * tp[i].bpm * scroll * opt.speed / 240.0); };
+		std::vector<float> scrolls;
+		if (chart.compat == 2) {	// 次郎2: BPM の選び方だけ同じで、端数は切り捨てない
+			for (const DriftRef& r : drift_refs) {
+				if (r.tempo == (size_t)-1) continue;
+				if (r.bar >= 0) { BarLine& b = chart.bars[r.bar]; const size_t k = active(r.tempo, b.time, b.branch); if (k != r.tempo) b.beat = beat_of(k, b.time); continue; }
+				Note& n = chart.notes[r.note];
+				const size_t k = active(r.tempo, r.end ? n.end_time : n.time, n.branch);
+				if (k == r.tempo) continue;
+				if (r.end) { n.end_beat = beat_of(k, n.end_time); continue; }
+				n.beat = beat_of(k, n.time); n.bpm = (float)tp[k].bpm;
+				if (!note_is_roll(n.type)) n.end_beat = n.beat;
+			}
+			drift_refs.clear();
+			return;
+		}
+		for (DriftRef& r : drift_refs) {
+			if (r.scroll == 0) continue;
+			size_t g = std::find(scrolls.begin(), scrolls.end(), r.scroll) - scrolls.begin();
+			if (g == scrolls.size()) {
+				if (g >= 256 || (g + 1) * chart.tempo.size() > 500000) continue;
+				scrolls.push_back(r.scroll);
+				std::vector<float> d(chart.tempo.size());
+				double sum = 0, last = chart.tempo[0].beat;
+				const double w = width(r.scroll);
+				for (size_t i = 0; i < chart.tempo.size(); i++) {
+					const TempoPoint& p = chart.tempo[i];
+					if (p.bpmchange) {
+						const double px = (p.beat - last) * w;
+						if (w != 0) sum -= (px - trunc(px + (px < 0 ? -1e-6 : 1e-6))) / w;
+						last = p.beat;
+					}
+					d[i] = (float)sum;
+				}
+				chart.drift.push_back(d);
+			}
+			if (r.bar >= 0) { BarLine& b = chart.bars[r.bar]; b.drift = (uint16_t)(g + 1); fit(b.bms_speed, r.scroll);
+				const size_t k = active(r.tempo, b.time, b.branch);
+				if (k != r.tempo) { b.beat = beat_of(k, b.time); b.speed = speed_of(k, r.scroll); }
+				b.tempo = (uint32_t)k; b.beat += chart.drift[g][k]; continue; }
+			Note& n = chart.notes[r.note];
+			if (r.end) {
+				if (n.has_end) fit(n.end_bms, r.scroll);
+				if (r.tempo == (size_t)-1) { n.end_drift = n.drift; n.end_beat = n.beat; n.end_tempo = n.tempo; n.end_speed = n.speed; }
+				else {
+					const size_t k = active(r.tempo, n.end_time, n.branch);
+					n.end_drift = (uint16_t)(g + 1); n.end_tempo = (uint32_t)k;
+					if (k != r.tempo) { n.end_beat = beat_of(k, n.end_time); n.end_speed = speed_of(k, r.scroll); }
+					n.end_beat += chart.drift[g][k];
+				}
+			}
+			else {
+				const size_t k = active(r.tempo, n.time, n.branch);
+				fit(n.bms_speed, r.scroll);
+				n.drift = n.end_drift = (uint16_t)(g + 1); n.tempo = n.end_tempo = (uint32_t)k;
+				if (k != r.tempo) { n.beat = beat_of(k, n.time); n.speed = speed_of(k, r.scroll); n.bpm = (float)tp[k].bpm; }
+				n.beat += chart.drift[g][k];
+				if (!note_is_roll(n.type)) n.end_beat = n.beat;
+			}
+		}
+		drift_refs.clear();
+	}
+
+	// 次郎2 の方式。
+	// ・BPM の表は書いた順に並び、それまでの BPM の変わり目より前の時刻に書いた物は、その変わり目の時刻から効く
+	// ・#DELAY は、音符の拍を変えずに時刻だけをずらす。その #DELAY より後に書いた物から見た今の拍が、その分だけずれる(＋は決まった間かけて止まり、－は一度に進む)。
+	//   ずれる量は「秒 × 効き始める時刻の BPM(後に書いた物も含む)」。重なった物は足し合わせるので、流れが逆向きになることもある
+	struct BasePoint { double time, beat, bpm, written; };	// written: 書いた所の時刻(time より前のことがある)
+	struct Shift { double start, end, value, amount; size_t bpm; double written; };	// value: #DELAY の秒 / amount: ずれる拍 / bpm: base の番号(最後に、効き始める所の番号に直す) / written: 1 つ前に書いた物の時刻
+	std::vector<BasePoint> base;
+	std::vector<Shift> shifts;
+	double shift_beat = 0;	// st.beat から引いてある(その場の BPM で計算した)ずれ
+
+	size_t base_at(double t) const {
+		size_t k = std::upper_bound(base.begin(), base.end(), t + 1e-7, [](double v, const BasePoint& p) { return v < p.time; }) - base.begin();
+		return k > 0 ? k - 1 : 0;
+	}
+	void jiro2_bpm(double v) {
+		if (base.empty()) base.push_back({ 0, 0, chart.tempo[0].bpm, 0 });
+		const BasePoint p = base.back();
+		const double t = std::max(p.time, st.time), b = p.beat + (t - p.time) * p.bpm / 15.0;
+		if (st.time < p.time) st.beat += (b + (st.time - t) * v / 15.0) - (p.beat + (st.time - p.time) * p.bpm / 15.0);
+		base.push_back({ t, b, v, st.time });
+		st.last_first = st.in_head && st.measure != 0;
+		st.last_start = st.in_head ? st.time : st.measure_start;
+		st.last_reach = st.in_head ? st.reach : st.measure_reach;
+	}
+	void jiro2_delay(double v) {
+		Shift s;
+		if (v > 0 && !(st.in_head && st.last_first)) {
+			s.start = (st.last_time - st.last_start) + std::max(st.last_start, st.last_reach);
+			s.end = s.start + v;
+		}
+		else s.start = s.end = st.last_time + v;
+		s.value = v; s.amount = 0; s.written = st.last_time;
+		s.bpm = base.empty() ? 0 : base.size() - 1;
+		shift_beat += v * st.bpm / 15.0;
+		shifts.push_back(s);
+		st.reach = std::max(st.reach, st.time) + std::min(v, 0.0);	// －の #DELAY で戻した分は、いちばん先の時刻も戻る(負の BPM では戻らない)
+		st.last_start = st.in_head ? st.time : st.measure_start;
+		st.last_reach = st.in_head ? st.reach : st.measure_reach;
+		st.last_first = false;
+		if (v < 0 || st.smode == SCROLL_NORMAL) st.pure_beat += v * st.bpm / 15.0;
+		mark_last();
+		st.time += v;
+		cover();
+	}
+
+	// 書き終わった後に、ずれる量を決めて、音符の拍と流れの基準(chart.tempo)を作り直す
+	void build_jiro2() {
+		if (base.empty()) base.push_back({ 0, 0, chart.tempo[0].bpm, 0 });
+		// 負の BPM で時間を戻した後の物は、その前の BPM の変わり目に着くまで、戻った分だけ後ろの時刻になる
+		for (const DriftRef& r : drift_refs) {
+			const BasePoint& w = base[r.base];
+			const double back = w.time - w.written;
+			double& t = r.bar >= 0 ? chart.bars[r.bar].time : r.end ? chart.notes[r.note].end_time : chart.notes[r.note].time;
+			if (back < 1e-6 || t < w.written - 1e-6 || t > w.time - 1e-6) continue;
+			const double beats = back * w.bpm / 15.0;
+			t += back;
+			if (r.bar >= 0) chart.bars[r.bar].beat += beats;
+			else if (r.end) chart.notes[r.note].end_beat += beats;
+			else {
+				Note& n = chart.notes[r.note];
+				n.beat += beats;
+				if (!note_is_roll(n.type)) n.end_time = n.time;
+			}
+		}
+		std::vector<double> sum(shifts.size() + 1, 0.0);
+		for (size_t i = 0; i < shifts.size(); i++) {
+			Shift& x = shifts[i];
+			x.bpm = base_at(std::max(0.0, x.start < x.end ? x.start : x.start - x.value));	// 効き始める所の BPM(書いた所より前の区間や、後に書いた物のこともある)
+			x.amount = x.value * base[x.bpm].bpm / 15.0;
+			sum[i + 1] = sum[i] + shifts[i].amount;
+		}
+		// 判定枠を過ぎた連打は、書いた順で 11 個先までが全部過ぎると消える(始まりと終わりは別に数える)
+		// 分岐のある譜面では、分岐ごとに数える(どの分岐にも出る物は、長く残る方)
+		const std::vector<int> routes = chart.has_branch ? std::vector<int>{ BRANCH_N, BRANCH_E, BRANCH_M } : std::vector<int>{ BRANCH_COMMON };
+		for (int route : routes) {
+			std::vector<std::pair<int, bool>> order;
+			std::vector<double> latest;
+			for (const DriftRef& r : drift_refs) {
+				if (r.bar >= 0 || (chart.notes[r.note].branch != BRANCH_COMMON && chart.notes[r.note].branch != route)) continue;
+				const double at = r.end ? chart.notes[r.note].end_time : chart.notes[r.note].time;
+				order.push_back({ r.note, r.end });
+				latest.push_back(latest.empty() ? at : std::max(latest.back(), at));
+			}
+			for (size_t i = 0; i + 11 < order.size(); i++) {
+				Note& n = chart.notes[order[i].first];
+				float& g = order[i].second ? n.end_gone : n.gone;
+				g = std::max(g, (float)std::max(latest[i + 11] - n.time, 0.001));
+			}
+		}
+
+		// 音符が感じる #DELAY: 書いた時刻が音符より前の物すべて(音符より後の行に書いた物も含む)。1/1000 秒以内の差は同時とみなす
+		std::vector<double> ahead(shifts.size() + 1, 1e18);	// それより後に書いた #DELAY の、いちばん早い時刻
+		for (size_t i = shifts.size(); i-- > 0;) ahead[i] = std::min(ahead[i + 1], shifts[i].written);
+		std::map<FeltSet, uint16_t> sets;
+		auto feel = [&](double time, double* beats) -> uint16_t {
+			const double lim = time - 0.001;
+			FeltSet f;
+			size_t i = 0;
+			while (i < shifts.size() && shifts[i].written < lim) i++;
+			f.head = (uint32_t)i;
+			*beats = sum[i];
+			while (i < shifts.size() && ahead[i] < lim) {
+				while (shifts[i].written >= lim) i++;
+				const size_t from = i;
+				while (i < shifts.size() && shifts[i].written < lim) i++;
+				f.runs.push_back({ (uint32_t)from, (uint32_t)i });
+				*beats += sum[i] - sum[from];
+			}
+			if (f.runs.empty()) return (uint16_t)std::min<size_t>(f.head + 1, 0xFFFF);
+			const auto it = sets.find(f);
+			if (it != sets.end()) return it->second;
+			const uint16_t k = (uint16_t)std::min<size_t>(shifts.size() + 2 + chart.felt.size(), 0xFFFF);
+			chart.felt.push_back(f);
+			sets[f] = k;
+			return k;
+		};
+		// 負の BPM で巻き戻す譜面では、書いた順にそこまでの物だけが効く
+		const bool rewound = std::any_of(base.begin(), base.end(), [](const BasePoint& b) { return b.written < b.time - 1e-6; });
+		std::map<int, double> moved;	// 前の BPM の区間へ戻った連打の、拍の直し
+		for (const DriftRef& r : drift_refs) {	// 音符の拍は、書いた順にそこまでの #DELAY の分を引く(st.beat はその場の BPM で引いてある)
+			double d = r.shift_beat - sum[r.shifts];
+			size_t felt = r.shifts;
+			const double time = r.bar >= 0 ? chart.bars[r.bar].time : chart.notes[r.note].time;
+			const size_t at = std::min(base_at(time), r.base);
+			const bool back = at < r.base;	// #DELAY で、書いた所の #BPMCHANGE より前まで戻った物。その #BPMCHANGE の後の #DELAY は効かない
+			if (back && !r.end) {
+				while (felt > 0 && shifts[felt - 1].bpm > at) felt--;
+				d = base[at].beat + (time - base[at].time) * base[at].bpm / 15.0 - sum[felt] - (r.bar >= 0 ? chart.bars[r.bar].beat : chart.notes[r.note].beat);
+			}
+			uint16_t k = shifts.empty() ? 0 : (uint16_t)std::min<size_t>(felt + 1, 0xFFFF);
+			if (!back && !rewound && !shifts.empty()) {	// #DELAY は、書いた時刻より後の物にだけ効く(連打の始まりと終わりは、それぞれの時刻で決まる)
+				double beats;
+				k = feel(r.end ? chart.notes[r.note].end_time : time, &beats);
+				d = r.shift_beat - beats;
+			}
+			if (r.bar >= 0) { chart.bars[r.bar].beat += d; chart.bars[r.bar].drift = k; continue; }
+			Note& n = chart.notes[r.note];
+			if (!r.end) {
+				if (back || k != r.shifts + 1) moved[r.note] = d - (r.shift_beat - sum[r.shifts]);
+				n.beat += d; n.drift = n.end_drift = k;
+				if (!note_is_roll(n.type)) n.end_beat = n.beat;
+			}
+			else if (r.tempo == (size_t)-1) { n.end_beat = n.beat; n.end_drift = n.drift; }
+			else {
+				const auto m = back ? moved.find(r.note) : moved.end();
+				if (m != moved.end()) { n.end_beat += d + m->second; n.end_drift = n.drift; }	// 連打の長さは変えない
+				else { n.end_beat += d; n.end_drift = k; }
+			}
+		}
+		drift_refs.clear();
+		// 次郎2 は 1/1000 秒ごとに進み、止まり始めるのはその次から。とても速い BPM では、この差で音符が判定枠から離れて見える(文字を描く譜面が使う)
+		for (const Shift& x : shifts) {
+			const double lag = x.start < x.end ? 0.001 : 0;
+			chart.shifts.push_back({ x.start + lag, x.end + lag, x.amount, (uint32_t)x.bpm, x.value });
+		}
+
+		// 流れの基準は #BPMCHANGE だけで作り直す
+		const TempoPoint first = chart.tempo[0];
+		std::vector<TempoPoint> out;
+		for (const BasePoint& b : base) {
+			TempoPoint p = first;
+			p.time = b.time; p.beat = p.pure_beat = b.beat; p.bpm = b.bpm;
+			p.back = p.fwd = 0;
+			p.bpmchange = true;
+			p.def = (uint32_t)out.size();
+			out.push_back(p);
+		}
+		chart.tempo.swap(out);
+		cur_tempo = chart.tempo.size() - 1;
+		chart.jiro2 = true;
+
+		// 次郎2 が用意しておく音符は、連打の終わりも数えて 99 個まで。先の音符は、前の音符が判定枠に着いて空きができるまで出てこない
+		const size_t SLOTS = 99;
+		std::vector<float> first_seen(chart.notes.size(), -1.0f);
+		for (int route : routes) {
+			std::vector<double> slot;
+			double from = -1e18;
+			for (size_t i = 0; i < chart.notes.size(); i++) {
+				const Note& n = chart.notes[i];
+				if (n.branch != BRANCH_COMMON && n.branch != route) continue;
+				for (int e = 0; e < (note_is_roll(n.type) ? 2 : 1); e++) {
+					if (slot.size() >= SLOTS) {
+						const size_t k = std::min_element(slot.begin(), slot.end()) - slot.begin();
+						from = std::max(from, slot[k]);
+						slot.erase(slot.begin() + k);
+					}
+					slot.push_back(e ? n.end_time : n.time);
+					if (e == 0) first_seen[i] = from > -1e17 ? std::max(first_seen[i], (float)(n.time - from)) : 1e9f;
+				}
+			}
+		}
+		for (size_t i = 0; i < chart.notes.size(); i++) if (first_seen[i] < 1e8f && chart.notes[i].appear == 0) chart.notes[i].appear = first_seen[i];
+		// 小節線は 14 本先まで。判定枠を過ぎた物は、後の 6 本が過ぎるまで残る
+		std::vector<BarLine>& bars = chart.bars;
+		for (size_t i = 0; i < bars.size(); i++) {
+			if (i >= 14) bars[i].from = bars[i - 14].time;
+			bars[i].until = bars[i].time + 6.0;
+			if (i + 6 < bars.size()) bars[i].until = std::max(bars[i].time, std::min(bars[i].until, bars[i + 6].time));
+		}
+	}
+
+	// 次郎が同時に出す小節線は、#BARLINEOFF のものも含めて 8 本まで。書いた順に見ていき、判定枠を 1 秒過ぎたものから入れ替える。
+	// ずっと先の時刻の小節線が 8 本たまると、その後に書いた小節線は出てこない(時間を戻す譜面の余計な線が見えないのはこのため)
+	void limit_bars() {
+		if (chart.has_branch) return;
+		std::vector<double> shown;
+		double from = -1e18;
+		for (BarLine& b : chart.bars) {
+			if (shown.size() >= 8) {
+				size_t k = std::min_element(shown.begin(), shown.end()) - shown.begin();
+				from = std::max(from, shown[k] + 1.0);
+				shown.erase(shown.begin() + k);
+			}
+			shown.push_back(b.time);
+			b.from = from;
+			b.until = b.time + 1.0;
+		}
+	}
+
 	Chart& chart;
 	const ChartOption& opt;
 	std::vector<int> balloon[4];	// 0:共通 1:普通 2:玄人 3:達人
 	size_t balloon_idx[4];
 	bool balloon_common;			// 分岐があっても BALLOON: を出てきた順に使う
+	struct DriftRef { int note, bar; size_t tempo; float scroll; bool end; size_t shifts; double shift_beat; size_t base; };	// 次郎の方式: 音符・小節線を書いた所
+	std::vector<DriftRef> drift_refs;
+	size_t cur_tempo = 0;			// 今進めている chart.tempo
 	double last_roll_end;			// いちばん後の連打の終わり(連打の分岐の判定の時刻に使う)
 	double sec_last_measure;		// 分岐の中で、先に書いた分岐の最後の小節の時刻
 	int roll[4];					// 連打中のノーツのindex(分岐ルート毎)。なければ -1
@@ -458,6 +809,10 @@ private:
 	int senote_fix;					// #SENOTECHANGE(次の1文字だけ。-1 = なし)
 	int seg;						// 段位道場: 今の曲(#NEXTSONG の数 - 1)
 	bool in_branch_section, branch_parsed, finished;
+	std::vector<double> delays;		// 次郎1: 書いた順の #DELAY の値
+	size_t delay_lag = 0;			// 次郎1: #DELAY のすぐ後に #BRANCHSTART がある毎に、後の #DELAY が 1 つずつ前の値になる
+	bool delay_last = false;		// 最後の #DELAY の後に、まだ音符も小節も無い
+	double branch_scroll = 1, branch_scroll_y = 0;	// 分岐の普通譜面の、最後の #SCROLL
 
 	// NMSCROLL の SCROLL × HISPEED(複素数の掛け算)
 	double eff_re(double re, double im) const { return re * st.hs_re - im * st.hs_im; }
@@ -483,6 +838,18 @@ private:
 		st.beat_i += b * st.hs_im;
 	}
 
+	// 時刻を進めた後に呼ぶ。今の BPM で進んだ範囲を広げる
+	void cover() {
+		TempoPoint& p = chart.tempo[cur_tempo];
+		const double d = st.time - p.time;
+		if (d > p.fwd) p.fwd = d;
+		if (-d > p.back && !st.jumped) p.back = -d;
+	}
+	void mark_last() {
+		st.last_jumped = st.jumped && st.time < chart.tempo[cur_tempo].time;
+		st.last_time = st.time; st.last_beat = st.beat; st.last_beat_i = st.beat_i; st.last_pure = st.pure_beat;
+	}
+
 	uint16_t branch_sec() const { return (uint16_t)chart.branches.size(); }	// 今いる分岐の番号
 
 	void add_tempo(bool bpmchange = false) {
@@ -497,7 +864,10 @@ private:
 		p.branch = (uint8_t)branch;
 		p.sec = branch_sec();
 		p.bpmchange = bpmchange;
+		p.def = (uint32_t)chart.tempo.size();
+		cur_tempo = chart.tempo.size();
 		chart.tempo.push_back(p);
+		st.jumped = false;
 	}
 
 	void add_event(int type) {
@@ -546,6 +916,15 @@ private:
 		chart.jpos.push_back(m);
 	}
 
+	// 次郎: 直前の #BPMCHANGE か、それのあった小節の終わりからの時間を 1/1000 秒に切り捨てる
+	void cut_ms() {
+		const double ms = (st.time - st.bpm_time) * 1000.0;
+		const double lost = st.bpm_time + trunc(ms + (ms < 0 ? -1e-6 : 1e-6)) / 1000.0 - st.time;
+		st.time += lost;
+		advance_beat(lost * st.bpm / 15.0);
+		st.bpm_time = st.time;
+	}
+
 	void apply_command(const std::string& cmd_line) {
 
 		// 命令名は英字と '_'(TJAPlayer3 と同じく "#BPMCHANGE120" のように空白が無くても読む)
@@ -563,20 +942,32 @@ private:
 		if (cmd == "BPMCHANGE") {
 			// マイナスも OpenTaiko と同じくそのまま使う(拍子と符号が違えば時間が巻き戻る。譜面の仕掛けに使われる)
 			double v = parse_double(arg, 0);
-			if (isfinite(v) && fabs(v) > 1e-6 && fabs(v) < 1e7) {
+			if (isfinite(v) && fabs(v) > 1e-6 && fabs(v) < 1e18) {
+				if (jiro2) jiro2_bpm(v);
+				else if (chart.compat > 0) {
+					if (chart.compat == 1) { cut_ms(); st.bpm_changed = true; }
+					// 画面が止まっている間に重ねて書いた所: 止まり終わる時に、止まった時の続きになるように合わせる
+					if (st.time < st.hold && st.smode != SCROLL_NORMAL) {
+						const double b = (st.hold - st.time) * (v - st.bpm) / 15.0;
+						st.beat -= b * st.hs_re; st.beat_i -= b * st.hs_im;
+					}
+				}
 				st.bpm = v;
 				add_tempo(true);
+				mark_last();
 			}
 		}
+		else if (opt.fix_scroll && (cmd == "SCROLL" || cmd == "HISPEED" || cmd == "JPOSSCROLL")) {}	// はやさ固定: 流れる速さを変える命令と、判定枠の移動を使わない
 		else if (cmd == "SCROLL") {
 			double re, im;
-			if (parse_complex(arg, re, im) && fabs(re) < 10000 && fabs(im) < 10000) {
+			if (parse_complex(arg, re, im) && fabs(re) < 1e12 && fabs(im) < 1e12) {	// 判定枠に来る瞬間だけ見せるために 10000 倍などを使う譜面がある
 				st.scroll = re;
-				st.scroll_y = im;
+				st.scroll_y = chart.compat > 0 ? -im : im;	// 次郎では i は上向き
+				if (chart.compat == 1) { scrolls.insert({ st.time, { st.scroll, st.scroll_y } }); scroll_time = st.time; scroll_own = { st.scroll, st.scroll_y }; }
 			}
 		}
 		else if (cmd == "MEASURE") {
-			double v = 0;
+			double v = NAN;
 			size_t slash = arg.find('/');
 			if (slash != std::string::npos) {
 				double a = parse_double(arg.substr(0, slash), 0);
@@ -585,16 +976,57 @@ private:
 			}
 			// '/' の無いものは無視する(OpenTaiko・TJAPlayer3 と同じ)
 			// マイナスも OpenTaiko と同じくそのまま使う(BPM と符号が違えば時間が巻き戻る)
-			if (isfinite(v) && fabs(v) > 1e-9 && fabs(v) < 100) st.measure = v;	// TJAPlayer3 と同じく、小節の途中でも以降の音符から反映
+			if (isfinite(v) && fabs(v) < 1e12) st.measure = v;	// TJAPlayer3 と同じく、小節の途中でも以降の音符から反映
 		}
 		else if (cmd == "DELAY") {
 			double v = parse_double(arg, 0);
+			if (chart.compat == 1) {
+				v = trunc(v * 1000.0 + (v < 0 ? -1e-6 : 1e-6)) / 1000.0;
+				if (!in_branch_section) {
+					delays.push_back(v);
+					v = delays[delays.size() - 1 - std::min(delay_lag, delays.size() - 1)];
+					delay_last = true;
+				}
+			}
 			if (v > -3600 && v < 3600) {
-				st.time += v;
-				advance_beat(v * st.bpm / 15.0);
+				if (jiro2) { if (v != 0) jiro2_delay(v); }
+				// 次郎1: 1つ前の文字が、#DELAY で今の BPM の始まりより前へ戻した所にある時: 流れは止めない(過去の時刻に止まる所を作らない)
+				else if (st.last_jumped && v > 0) st.time += v;
+				else if (chart.compat > 0 && v > 0 && st.smode != SCROLL_NORMAL) {
+					// 次郎: 1つ前の文字の所から v 秒だけ流れが止まり、そこから元の速さで続く
+					const double t = st.time, b = st.beat, bi = st.beat_i, pb = st.pure_beat;
+					st.time = st.last_time; st.beat = st.last_beat; st.beat_i = st.last_beat_i; st.pure_beat = st.last_pure;
+					add_tempo();
+					chart.tempo[cur_tempo].stop = true;
+					chart.tempo[cur_tempo].prio = 1;
+					st.stop_tempo = cur_tempo;
+					st.time += v;
+					cover();
+					add_tempo();
+					st.last_time += v;
+					st.stop_end = st.last_time;
+					st.time = t + v; st.beat = b; st.beat_i = bi; st.pure_beat = pb;
+				}
+				else {
+					// 次郎: 「#DELAY 2」「#DELAY -2」と続けて、画面を止めたまま音符を叩かせる仕掛け。止めた所を、戻した後に書いた物より優先する
+					const bool under = chart.compat > 0 && v < 0 && st.smode != SCROLL_NORMAL && st.time + v < st.stop_end - 1e-4 &&
+						st.time + v > chart.tempo[st.stop_tempo].time - 1e-4;	// 止めた所より前へ戻す物は違う
+					if (under) {
+						for (size_t i = st.stop_tempo; i <= cur_tempo; i++) chart.tempo[i].prio = 1;
+						st.hold = st.time;
+					}
+					st.time += v;
+					advance_beat(v * st.bpm / 15.0);
+					if (under) add_tempo();
+					// 次郎1: #DELAY で今の BPM の始まりより前へ戻した所には、その BPM は効かない(前に書いた BPM のまま)
+					else if (chart.compat == 1 && st.time < chart.tempo[cur_tempo].time) st.jumped = true;
+				}
+				cover();
 			}
 		}
 		else if (cmd == "GOGOSTART") { st.gogo = true; add_event(EVENT_GOGO_START); }
+		else if (cmd == "DUMMYSTART") st.dummy = true;		// ここから見た目だけの音符
+		else if (cmd == "DUMMYEND") st.dummy = false;
 		else if (cmd == "GOGOEND") { st.gogo = false; add_event(EVENT_GOGO_END); }
 		else if (cmd == "__OTEXAM") {	// 譜面中の EXAMn(上で命令にしたもの)
 			DanExam e;
@@ -691,6 +1123,7 @@ private:
 			const double gap = 6.2 + 1.0;
 			st.time += gap;
 			advance_beat(gap * st.bpm / 15.0);
+			cover();
 			d.start_time = st.time;
 			st.last_measure_start = st.time - 1.0;	// 曲のはじめの分岐は、前の曲の小節ではなく幕が開いてから判定する(OpenTaiko)
 			st.has_measure = true;
@@ -702,6 +1135,7 @@ private:
 		else if (cmd == "NMSCROLL") st.smode = SCROLL_NORMAL;
 		else if (cmd == "BRANCHSTART") {
 
+			if (delay_last && !in_branch_section) { delay_lag++; delay_last = false; }
 			if (in_branch_section) end_branch_section();
 
 			BranchPoint bp;
@@ -732,6 +1166,7 @@ private:
 				else if (lo == "r") bp.condition = big ? BRANCH_COND_ROLL_BIG : BRANCH_COND_ROLL;
 				else if (lo == "rb") bp.condition = big ? BRANCH_COND_BALLOON_BIG : BRANCH_COND_BALLOON;
 				else if (lo == "s") bp.condition = BRANCH_COND_SCORE;
+				else if (lo == "c") bp.condition = BRANCH_COND_COMBO;
 				else if (lo == "p") bp.condition = big ? BRANCH_COND_PRECISION_BIG : BRANCH_COND_PRECISION;
 				else if (lo == "pp") bp.condition = big ? BRANCH_COND_PERFECT_RATE_BIG : BRANCH_COND_PERFECT_RATE;
 				else if (lo == "d") bp.condition = BRANCH_COND_PERFECT_BIG;	// OpenTaiko: 大きい音符の良の数
@@ -765,9 +1200,11 @@ private:
 			branch_parsed = false;
 			sec_last_measure = -1e18;
 			branch_snapshot = st;
+			branch_scroll = st.scroll; branch_scroll_y = st.scroll_y;
 		}
 		else if (cmd == "N" || cmd == "E" || cmd == "M") {
 			if (!in_branch_section) return;
+			keep_scroll();
 			if (branch_parsed) {
 				// 2つ目以降の分岐は、分岐開始時点の状態から(OpenTaiko と同じく、MEASURE・BARLINEOFF・DIRECTION・SUDDEN・スクロールの方式も戻す)
 				if (st.has_measure) sec_last_measure = std::max(sec_last_measure, st.last_measure_start);
@@ -787,7 +1224,9 @@ private:
 	}
 
 	void end_branch_section() {
+		keep_scroll();
 		in_branch_section = false;
+		if (chart.compat == 2) { st.scroll = branch_scroll; st.scroll_y = branch_scroll_y; }	// 次郎2 の #SCROLL は分岐ごとに続く。分岐の後は普通譜面の値で見せる
 		if (sec_last_measure > -1e17 && (!st.has_measure || sec_last_measure > st.last_measure_start)) {	// どの分岐でも、いちばん後の小節
 			st.last_measure_start = sec_last_measure;
 			st.has_measure = true;
@@ -796,6 +1235,11 @@ private:
 		branch_parsed = false;
 		branch = BRANCH_COMMON;
 		add_tempo();
+	}
+
+	void keep_scroll() {
+		if (branch != BRANCH_N) return;
+		branch_scroll = st.scroll; branch_scroll_y = st.scroll_y;
 	}
 
 	int next_balloon() {
@@ -844,6 +1288,7 @@ private:
 		case 'D': type = NOTE_FUSE; break;
 		case 'F': type = NOTE_ADLIB; break;
 		case 'G': type = NOTE_KADON; break;
+		case 'P': type = NOTE_DENDEN; break;
 		case 'H': type = NOTE_BIG_ROLL; break;	// OpenTaiko: 太鼓モードでは大連打
 		case 'I': type = NOTE_ROLL; break;		// OpenTaiko: 太鼓モードでは連打
 		default: return;
@@ -864,6 +1309,7 @@ private:
 					r.end_beat = fwd ? st.beat : r.beat;
 					r.end_beat_i = fwd ? (float)st.beat_i : r.beat_i;
 					last_roll_end = std::max(last_roll_end, r.end_time);
+					if (chart.compat > 0 && r.smode != SCROLL_NORMAL) drift_refs.push_back({ roll[i], -1, fwd ? cur_tempo : (size_t)-1, r.smode != SCROLL_HB ? 1.0f : r.smode == st.smode ? (float)st.scroll : r.scroll, true, shifts.size(), shift_beat, base.empty() ? 0 : base.size() - 1 });
 					if (r.smode == st.smode) {	// スクロールの方式が途中で変わった時は先頭の速さのまま
 						r.has_end = true;
 						r.end_speed = speed_now();
@@ -929,31 +1375,59 @@ private:
 		n.move = (float)st.move;
 		n.dir = (uint8_t)st.dir;
 		n.seg = (uint8_t)(seg < 255 ? seg : 255);
-		n.flags = (uint8_t)((st.doron ? NF_DORON : 0) | (st.gogo ? NF_GOGO : 0));
-		if (type == NOTE_BALLOON || type == NOTE_KUSUDAMA || type == NOTE_FUSE) n.balloon_need = (uint16_t)next_balloon();
+		n.flags = (uint8_t)((st.doron ? NF_DORON : 0) | (st.gogo ? NF_GOGO : 0) | (st.dummy ? NF_DUMMY : 0));
+		if (type == NOTE_BALLOON || type == NOTE_KUSUDAMA || type == NOTE_FUSE || type == NOTE_DENDEN) n.balloon_need = (uint16_t)next_balloon();
 		if (type == NOTE_BOMB) n.senote = SENOTE_BOMB;		// OpenTaiko と同じく爆弾にも文字を出す
 		if (type == NOTE_ADLIB) n.senote = SENOTE_NUM;		// 見えない音符なので文字は出さない
+		if (chart.compat > 0 && n.smode != SCROLL_NORMAL) drift_refs.push_back({ (int)chart.notes.size(), -1, cur_tempo, n.smode == SCROLL_HB ? n.scroll : 1.0f, false, shifts.size(), shift_beat, base.empty() ? 0 : base.size() - 1 });
 		chart.notes.push_back(n);
 
 		if (note_is_roll(type)) roll[branch] = (int)chart.notes.size() - 1;
 	}
 
 	void step(int count) {
+		delay_last = false;
+		mark_last();
+		st.last_first = st.first_char && st.measure != 0; st.first_char = false;
+		st.last_start = st.measure_start; st.last_reach = st.measure_reach;
+		st.reach = std::max(st.reach, st.time);
 		st.time += 240.0 / st.bpm * st.measure / count;
+		st.reach = std::max(st.reach, st.time);
 		advance_beat(16.0 * st.measure / count);
+		cover();
 	}
+
+	// 次郎の #SCROLL は、書いた順ではなく時刻で効く。#DELAY などで、最後の #SCROLL より前の時刻へ戻した所では、その時刻より前にある物を使う
+	std::multimap<double, std::pair<double, double>> scrolls;
+	std::pair<double, double> scroll_own{ 1.0, 0.0 };
+	double scroll_time = 0;
+	void scroll_by_time() {
+		if (chart.compat != 1 || scrolls.empty() || !chart.branches.empty() || opt.fix_scroll) return;
+		std::pair<double, double> v = scroll_own;
+		if (st.time < scroll_time - 5e-4) {
+			auto it = scrolls.upper_bound(st.time + 5e-4);
+			v = it == scrolls.begin() ? std::pair<double, double>{ chart.headscroll, 0.0 } : std::prev(it)->second;
+		}
+		st.scroll = v.first; st.scroll_y = v.second;
+	}
+
+	bool at_start = false;		// 次郎: 直前の小節で、曲の始まりまで巻き戻して止まった
 
 	void flush_measure() {
 
 		size_t i = 0;
+		st.in_head = true;
 		while (i < items.size() && items[i].note == 0) {	// 小節頭の命令
 			apply_command(items[i].cmd);
 			i++;
 		}
+		st.in_head = false; st.first_char = true;
+		st.measure_start = st.time; st.measure_reach = st.reach;
 
 		int count = 0;
 		for (size_t k = i; k < items.size(); k++) if (items[k].note != 0) count++;
 
+		scroll_by_time();
 		BarLine bar;
 		bar.time = st.time;
 		bar.beat = st.beat;
@@ -969,7 +1443,10 @@ private:
 		bar.dir = (uint8_t)st.dir;
 		bar.visible = st.barline;
 		bar.smode = (uint8_t)st.smode;
+		if (chart.compat > 0 && bar.smode != SCROLL_NORMAL) drift_refs.push_back({ -1, (int)chart.bars.size(), cur_tempo, bar.smode == SCROLL_HB ? (float)st.scroll : 1.0f, false, shifts.size(), shift_beat, base.empty() ? 0 : base.size() - 1 });
 		chart.bars.push_back(bar);
+
+		if (opt.marks) chart.measures.push_back(MeasureMark{ st.time, branch, (int)chart.step_time.size(), st.bpm });
 
 		st.last_measure_start = st.time;
 		st.has_measure = true;
@@ -984,10 +1461,26 @@ private:
 					// #SENOTECHANGE は次の1文字(0 も含む)にだけ効く(TJAPlayer3 と同じ)
 					int fix = senote_fix;
 					senote_fix = -1;
+					if (opt.marks) chart.step_time.push_back(st.time);
+					scroll_by_time();
 					add_note(items[i].note, fix);
 					step(count);
 				}
 			}
+		}
+		// 次郎: 時間を巻き戻しても、曲の始まりより前へは行かない(始まりに重ねて置き直すために、わざと戻しすぎる譜面がある)。流れる位置だけは進む
+		if (chart.compat == 1 && st.time < 0) {
+			st.time = st.bpm_time = 0;
+			if (at_start && cur_tempo + 1 == chart.tempo.size()) chart.tempo[cur_tempo].beat = st.beat;
+			else add_tempo();
+			at_start = true;
+			st.bpm_changed = false;
+		}
+		else at_start = false;
+		if (st.bpm_changed) {	// 次郎: #BPMCHANGE のあった小節は、小節の終わりでも切り捨てる
+			cut_ms();
+			add_tempo();
+			st.bpm_changed = false;
 		}
 		items.clear();
 	}
@@ -1001,7 +1494,7 @@ bool note_time_less(const Note& a, const Note& b) { return a.time < b.time; }
 static bool senote_target(int type) {
 	return type == NOTE_DON || type == NOTE_KATSU || type == NOTE_BIG_DON || type == NOTE_BIG_KATSU ||
 		type == NOTE_ROLL || type == NOTE_BIG_ROLL || type == NOTE_BALLOON || type == NOTE_KUSUDAMA ||
-		type == NOTE_FUSE || type == NOTE_KADON;
+		type == NOTE_FUSE || type == NOTE_KADON || type == NOTE_DENDEN;
 }
 
 static bool near_eq(double a, double b) { return fabs(a - b) < 0.01; }
@@ -1016,7 +1509,7 @@ static void senote_core(const std::vector<Note>& notes, const std::vector<int>& 
 		int t0 = notes[list[i]].type;
 		se[i] = t0 == NOTE_KATSU ? SENOTE_KATSU : t0 == NOTE_BIG_DON ? SENOTE_BIG_DON : t0 == NOTE_BIG_KATSU ? SENOTE_BIG_KATSU :
 			t0 == NOTE_ROLL ? SENOTE_ROLL : t0 == NOTE_BIG_ROLL ? SENOTE_BIG_ROLL : t0 == NOTE_BALLOON ? SENOTE_BALLOON :
-			t0 == NOTE_KUSUDAMA ? SENOTE_KUSUDAMA : t0 == NOTE_FUSE ? SENOTE_FUSE : t0 == NOTE_KADON ? SENOTE_KADON : SENOTE_DON;
+			t0 == NOTE_KUSUDAMA ? SENOTE_KUSUDAMA : t0 == NOTE_FUSE ? SENOTE_FUSE : t0 == NOTE_KADON ? SENOTE_KADON : t0 == NOTE_DENDEN ? SENOTE_DENDEN : SENOTE_DON;
 	}
 
 	for (int i = 0; i < n; i++) {
@@ -1336,6 +1829,233 @@ bool tja_load_chart(const SongEntry& song, int course, const ChartOption& opt, C
 	return tja_load_text(song, text, course, opt, chart);
 }
 
+// 譜面(#END まで)に、挙げた命令のどれかがあるか
+static bool has_command(const std::vector<std::string>& lines, size_t from, std::initializer_list<const char*> names) {
+	for (size_t j = from; j < lines.size(); j++) {
+		const std::string t = trim(lines[j]);
+		if (is_end_line(t)) break;
+		for (const char* n : names) if (t.compare(0, strlen(n), n) == 0) return true;
+	}
+	return false;
+}
+
+// 分岐の中(#N/#E/#M から、次の #BRANCHSTART か #BRANCHEND まで)で、流れの速さや時刻を変えているか
+static bool tempo_in_branch(const std::vector<std::string>& lines, size_t from) {
+
+	bool in = false;
+	for (size_t i = from; i < lines.size(); i++) {
+		const std::string t = trim(lines[i]);
+		if (is_end_line(t)) break;
+		if (t == "#N" || t == "#E" || t == "#M") in = true;
+		else if (starts_with_ci(t, "#BRANCH")) in = false;
+		else if (in && (starts_with_ci(t, "#BPMCHANGE") || starts_with_ci(t, "#DELAY"))) return true;
+	}
+	return false;
+}
+
+// 次郎には無いヘッダーか(OpenTaiko・TJAPlayer3 の譜面の目印)
+static bool newer_header(const std::string& key) {
+	for (const char* n : { "MAKER", "LYRICS", "PREIMAGE", "SCENEPRESET", "BGMOVIE", "EXPLICIT", "LIFE", "HIDDENBRANCH" }) if (key == n) return true;
+	for (const char* n : { "NOTESDESIGNER", "EXAM", "DANTICK", "BGA" }) if (key.compare(0, strlen(n), n) == 0) return true;
+	return (key.compare(0, 5, "TITLE") == 0 && key.size() > 5) || (key.compare(0, 8, "SUBTITLE") == 0 && key.size() > 8);
+}
+
+// 音符の時刻が、BPM の拍(4・8・12 分割のうち合うもの)にどれだけそろっているか(1 = 全部同じ位相)
+static double beat_fit(const std::vector<double>& times, double bpm) {
+	double best = 0;
+	for (int div : { 4, 8, 12 }) {
+		double re = 0, im = 0;
+		for (double t : times) {
+			const double p = 2 * M_PI * fmod(t * bpm * div / 60.0, 1.0);
+			re += cos(p); im += sin(p);
+		}
+		best = std::max(best, sqrt(re * re + im * im) / times.size());
+	}
+	return best;
+}
+
+// 次郎1 のように #BPMCHANGE の所で 1/1000 秒より下を捨てる方が、曲の拍に合うか(1 = 合う、-1 = 捨てない方がはっきり合う、0 = 決められない)。
+// 捨てる時と捨てない時の両方で音符の時刻を求めて比べる。拍では決められない時(曲の速さが何度も変わるなど)は、ずれの大きさで決める
+static int cut_fits(const std::vector<std::string>& lines, size_t from, double song_bpm) {
+	double plain = 0, cut = 0, mark = 0, bpm = song_bpm, measure = 1, diff = 0;
+	bool changed = false, skip = false;
+	std::vector<double> a, b;
+	std::vector<Item> items;	// 1小節分
+	auto drop = [&]() {
+		const double ms = (cut - mark) * 1000.0;
+		mark = cut = mark + trunc(ms + (ms < 0 ? -1e-6 : 1e-6)) / 1000.0;
+	};
+	auto step = [&](double len) { plain += len; cut += len; };
+	for (size_t j = from; j < lines.size(); j++) {
+		const std::string t = trim(strip_comment(lines[j]));
+		if (t.empty()) continue;
+		if (is_end_line(t)) break;
+		if (t[0] == '#') {
+			// 分岐は普通譜面だけを見る
+			if (t == "#E" || t == "#M") skip = true;
+			else if (t == "#N" || t.compare(0, 7, "#BRANCH") == 0) skip = false;
+			if (!skip && (t.compare(0, 10, "#BPMCHANGE") == 0 || t.compare(0, 8, "#MEASURE") == 0 || t.compare(0, 6, "#DELAY") == 0)) items.push_back({ 0, t });
+			continue;
+		}
+		if (skip || (!isdigit((unsigned char)t[0]) && t.find(':') != std::string::npos)) continue;
+		for (char c : t) {
+			if (c != ',') {
+				if (isalnum((unsigned char)c)) items.push_back({ c, std::string() });
+				continue;
+			}
+			int count = 0;
+			for (const Item& it : items) if (it.note) count++;
+			for (const Item& it : items) {
+				if (it.note) {
+					if (strchr("1234AB", it.note) && (a.empty() || fabs(plain - a.back()) > 1e-9)) {
+						a.push_back(plain); b.push_back(cut);
+						diff = std::max(diff, fabs(plain - cut));
+					}
+					step(240.0 / bpm * measure / count);
+				}
+				else if (it.cmd[1] == 'B') {
+					const double v = parse_double(trim(it.cmd.substr(10)), 0);
+					if (isfinite(v) && fabs(v) > 1e-6 && fabs(v) < 1e18) { drop(); changed = true; bpm = v; }
+				}
+				else if (it.cmd[1] == 'M') {
+					const size_t slash = it.cmd.find('/');
+					const double d = slash == std::string::npos ? 0 : parse_double(it.cmd.substr(slash + 1), 0);
+					if (d != 0) measure = parse_double(it.cmd.substr(8, slash - 8), 0) / d;
+				}
+				else {
+					const double v = parse_double(trim(it.cmd.substr(6)), 0);
+					if (v > -3600 && v < 3600) { plain += v; cut += trunc(v * 1000.0 + (v < 0 ? -1e-6 : 1e-6)) / 1000.0; }
+				}
+			}
+			if (count == 0) step(240.0 / bpm * measure);
+			if (changed) { drop(); changed = false; }
+			items.clear();
+		}
+	}
+	if (a.size() < 30 || diff < 0.015 || !isfinite(diff)) return 0;
+	double beat = fabs(song_bpm);
+	if (!(beat > 1e-6)) beat = 120;
+	while (beat > 400) beat /= beat > 4000 ? 10 : 2;
+	while (beat < 60) beat *= 2;
+	const double fa = beat_fit(a, beat), fb = beat_fit(b, beat);
+	if (fb > fa + 0.05 || (diff > 0.14 && std::max(fa, fb) < 0.45 && fb > fa - 0.035)) return 1;
+	return fa > fb + 0.15 ? -1 : 0;
+}
+
+// COMPAT: の無い譜面が、どのプレイヤーの動きに合わせて作られているかを、書き方から決める(COMPAT と同じ値。0 = ふつう)。
+// ふつうの譜面を優先し、はっきりしない時は 0 にする
+// 次郎1: #BPMCHANGE の所で 1/1000 秒より下が捨てられるので、その分を足し戻す「#DELAY 0.001」がたくさん入っている。
+//        負の BPM と 100 小節分を超える拍子で、時間を大きく巻き戻す仕掛けも使われる
+//        どちらも無くても、#HBSCROLL で極端な BPM を何度も使うギミック譜面は、曲の拍に合う方を選ぶ(cut_fits)
+// 次郎2: 縦や斜めに流す #SCROLL(i)と、負の #DELAY を組み合わせる
+static int jiro_timing(const std::vector<std::string>& lines, size_t from, double song_bpm, bool hbscroll, bool& gimmick) {
+	int tiny = 0, bpm = 0, minus = 0, extreme = 0, vert = 0, back = 0;
+	double measure = 0;
+	for (size_t j = from; j < lines.size(); j++) {
+		const std::string t = trim(lines[j]);
+		if (t.empty() || t[0] != '#') continue;
+		if (is_end_line(t)) break;
+		if (t.compare(0, 9, "#HBSCROLL") == 0 || t.compare(0, 9, "#BMSCROLL") == 0) hbscroll = true;
+		else if (t.compare(0, 10, "#BPMCHANGE") == 0) {
+			const double v = parse_double(trim(strip_comment(t.substr(10))), 0);
+			bpm++;
+			if (v < 0) minus++;
+			if (v < 20 || v > 1000) extreme++;
+		}
+		else if (t.compare(0, 8, "#MEASURE") == 0) {
+			const std::string a = trim(strip_comment(t.substr(8)));
+			const size_t slash = a.find('/');
+			const double b = slash == std::string::npos ? 0 : parse_double(a.substr(slash + 1), 0);
+			if (b != 0) measure = std::max(measure, fabs(parse_double(a.substr(0, slash), 0) / b));
+		}
+		else if (t.compare(0, 7, "#SCROLL") == 0) { if (strip_comment(t.substr(7)).find('i') != std::string::npos) vert++; }
+		else if (t.compare(0, 6, "#DELAY") == 0) {
+			const double v = parse_double(trim(strip_comment(t.substr(6))), 0);
+			if (fabs(v - 0.001) < 1e-7) tiny++;
+			if (v < 0) back++;
+		}
+	}
+	if (vert > 0) return vert >= 10 && back >= 5 ? 2 : 0;
+	gimmick = hbscroll && extreme >= 20;
+	if ((tiny >= 10 && bpm >= tiny) || (minus >= 10 && measure >= 100)) return cut_fits(lines, from, song_bpm) >= 0 ? 1 : 0;
+	return gimmick && cut_fits(lines, from, song_bpm) > 0 ? 1 : 0;
+}
+
+// 叩く時刻に判定枠からはずれている音符の数(拍で動く音符だけ)。時間を巻き戻す仕掛けを、書いた物とは違うプレイヤーの動きで再生すると増える。
+// 時刻が重なる所では、後に書いた BPM が使われる(game.cpp の update_tempo と同じ)
+static int count_off(const Chart& chart) {
+	const std::vector<TempoPoint>& tp = chart.tempo;
+	std::vector<std::pair<double, size_t>> start;	// 効き始める時刻と番号
+	for (size_t i = 0; i < tp.size(); i++) if (tp[i].branch == BRANCH_COMMON || tp[i].branch == BRANCH_N) start.push_back({ tp[i].time - tp[i].back, i });
+	std::vector<std::pair<double, size_t>> hit;
+	for (size_t i = 0; i < chart.notes.size(); i++) {
+		const Note& n = chart.notes[i];
+		if (n.smode != SCROLL_NORMAL && (n.branch == BRANCH_COMMON || n.branch == BRANCH_N) && !(n.flags & NF_NOPLAY) &&
+			(n.type == NOTE_DON || n.type == NOTE_KATSU || n.type == NOTE_BIG_DON || n.type == NOTE_BIG_KATSU)) hit.push_back({ n.time, i });
+	}
+	std::sort(start.begin(), start.end());
+	std::sort(hit.begin(), hit.end());
+	std::vector<size_t> heap;	// 今効いている物。いちばん後に書いた物が先頭
+	size_t k = 0;
+	int off = 0;
+	for (const std::pair<double, size_t>& h : hit) {
+		const double t = h.first;
+		while (k < start.size() && start[k].first <= t) { heap.push_back(start[k++].second); std::push_heap(heap.begin(), heap.end()); }
+		while (!heap.empty() && tp[heap.front()].time + tp[heap.front()].fwd <= t) { std::pop_heap(heap.begin(), heap.end()); heap.pop_back(); }
+		if (heap.empty()) continue;
+		const TempoPoint& p = tp[heap.front()];
+		const Note& n = chart.notes[h.second];
+		if (fabs((n.beat - p.beat - (t - p.time) * p.bpm / 15.0 * p.hs_re) * n.bms_speed) > 8) off++;
+	}
+	return off;
+}
+
+// 次郎は音符を書いた順に判定し、先に書いた音符がまだ来ていない間は、後に書いた音符が判定の所へ来ても叩けない。
+// 主な譜面を書き終えてから時間を巻き戻して重ねた飾りの音符に、印を付ける
+static void mark_late_written(Chart& chart) {
+	const double HIT = 0.15, TAIL = 0.5;	// これより遅れる音符は叩けない。飾りの列が、主な譜面の終わりを少しだけ越えることがある
+	std::vector<Note*> order;
+	for (Note& n : chart.notes) if (!(n.flags & NF_NOPLAY)) order.push_back(&n);
+	std::sort(order.begin(), order.end(), [](const Note* a, const Note* b) { return a->def < b->def; });
+	double top[4] = { -1e18, -1e18, -1e18, -1e18 };
+	double wall = -1e18;
+	size_t head = order.size();		// 今の飾りの列の始まり
+	for (size_t i = 0; i < order.size(); i++) {
+		Note& n = *order[i];
+		if (n.type > NOTE_BIG_KATSU || n.branch > 3) continue;
+		const double lim = n.branch == BRANCH_COMMON ? std::min(top[1], std::min(top[2], top[3])) : top[n.branch];
+		if (n.time < lim - HIT) {
+			if (lim > wall + TAIL || head == order.size()) head = i;
+			wall = std::max(wall, lim);
+			n.flags |= NF_FAR;
+			continue;
+		}
+		if (n.time > wall + TAIL) head = order.size();
+		if (n.branch == BRANCH_COMMON) for (double& v : top) v = std::max(v, n.time);
+		else top[n.branch] = std::max(top[n.branch], n.time);
+	}
+	for (size_t i = head; i < order.size(); i++) if (order[i]->time < wall + TAIL) order[i]->flags |= NF_FAR;
+}
+
+// 演奏が終わってから何分も後に置かれた音符に印を付ける。拍で動く方式で拍を大きく巻き戻し、演奏中の画面に絵として出す仕掛け。
+// 叩くことはできないので、数・点数・譜面の長さには入れない
+static void mark_far_notes(Chart& chart) {
+	const double GAP = 300;
+	double end = -1e18;
+	bool far_away = false;
+	// 時間を大きく巻き戻して、始まりよりずっと前に置いた飾りの音符。ここから始めると長く待たされるので、数に入れずに流すだけにする
+	const double begin = chart.rewind && chart.has_first_bar ? chart.first_bar_time - 10 : -1e18;
+	for (Note& n : chart.notes) {
+		if (n.time < begin) { n.flags |= NF_FAR; continue; }
+		if (!far_away && end > -1e17 && n.time > end + GAP) {
+			far_away = true;
+			chart.end_time = std::min(chart.end_time, end + 1.0);
+		}
+		if (far_away) n.flags |= NF_FAR;
+		else end = std::max(end, std::max(n.time, n.end_time));
+	}
+}
+
 bool tja_load_text(const SongEntry& song, std::string& text, int course, const ChartOption& opt, Chart& chart) {
 
 	std::string title_loc, sub_loc, title_loc2, sub_loc2;
@@ -1386,6 +2106,7 @@ bool tja_load_text(const SongEntry& song, std::string& text, int course, const C
 					int p = start_player(up);
 					int rank = p == 0 ? 1 : p == 1 ? 2 : 3 + p;
 					if (opt.player == 2 && p == 2) rank = 0;
+					if (opt.start >= 0) rank = p == opt.start ? -1 : rank;
 					if (rank < best) { best = rank; target = i; }
 				}
 				in_chart = true;
@@ -1404,6 +2125,7 @@ bool tja_load_text(const SongEntry& song, std::string& text, int course, const C
 	int balloon_def[4] = { 0, 0, 0, 0 };	// 0 = 無い、1 = ある、2 = #START のすぐ前にある
 	int scoreinit = -1, scorediff = -1;
 	bool in_other_chart = false, found = false, seen_course = false;
+	bool newer = false;		// 次郎には無いヘッダーがある
 
 	for (size_t i = 0; i < lines.size() && !found; i++) {
 
@@ -1430,12 +2152,25 @@ bool tja_load_text(const SongEntry& song, std::string& text, int course, const C
 					int b2 = k2 == "BALLOON" ? 0 : k2 == "BALLOONNOR" ? BRANCH_N : k2 == "BALLOONEXP" ? BRANCH_E : k2 == "BALLOONMAS" ? BRANCH_M : -1;
 					if (b2 >= 0) { balloons[b2] = parse_balloon_list(v2); balloon_def[b2] = 2; }
 				}
-				ChartParser parser(chart, opt, balloons, balloon_def);
-				size_t j = i + 1;
-				for (; j < lines.size(); j++) {
-					if (parser.line(lines[j])) break;
+				bool gimmick = false;
+				if (opt.compat != 0) chart.compat = opt.compat <= 2 ? opt.compat : -1;	// 設定で決めている時は、譜面の COMPAT: よりも優先する
+				else if (chart.compat == 0 && !newer) chart.compat = jiro_timing(lines, i + 1, chart.bpm, chart.scroll_mode != SCROLL_NORMAL, gimmick);
+				Chart head;		// 読み直す時のための、譜面を読む前の状態
+				if (gimmick && chart.compat == 0) head = chart;
+				else gimmick = false;
+				for (;;) {
+					ChartParser parser(chart, opt, balloons, balloon_def);
+					parser.jiro2 = chart.compat == 2 && !has_command(lines, i + 1, { "#HISPEED", "#NEXTSONG" }) && !tempo_in_branch(lines, i + 1);
+					for (size_t j = i + 1; j < lines.size(); j++) {
+						if (parser.line(lines[j])) break;
+					}
+					parser.finish();
+					// ギミック譜面で、ふつうの動きでは判定枠に来ない音符がある時は、次郎の動きで読み直す
+					if (!gimmick || count_off(chart) < 5) break;
+					gimmick = false;
+					chart = head;
+					chart.compat = 1;
 				}
-				parser.finish();
 				found = true;
 			}
 			else if (t.compare(0, 4, "#END") == 0) {
@@ -1454,6 +2189,7 @@ bool tja_load_text(const SongEntry& song, std::string& text, int course, const C
 
 		std::string key, value;
 		if (!split_header(line, key, value)) continue;
+		if (newer_header(key) && !trim(value).empty()) newer = true;
 
 		// ほかのコースに書いた 風船の数・配点・ライフなどは使わない(COURSE: より前に書いたものは全部のコースに効く)
 		const bool mine = !seen_course || cur_course == course;
@@ -1469,6 +2205,10 @@ bool tja_load_text(const SongEntry& song, std::string& text, int course, const C
 		else if (key == "LYRICS" || key == "LYRICFILE") {	// OpenTaiko: 歌詞ファイル(.lrc / .vtt)。段位道場では曲ごとにカンマで並べる
 			std::vector<std::string> fs = split(strip_comment(value), ',');
 			for (size_t k = 0; k < fs.size(); k++) lyric_files.push_back(trim(fs[k]));
+		}
+		else if (key == "COMPAT") {	// OpenTaiko(jiro1 / jiro2 / tmg / tjap3 / oos)
+			const std::string v = to_upper(trim(strip_comment(value)));
+			chart.compat = v == "JIRO1" ? 1 : v == "JIRO2" ? 2 : -1;
 		}
 		else if (key == "WAVE") chart.wave = trim(strip_comment(value));
 		else if (key == "MAKER") chart.maker = trim(strip_comment(value));
@@ -1495,6 +2235,7 @@ bool tja_load_text(const SongEntry& song, std::string& text, int course, const C
 		else if (key == "SCOREINIT") parse_score_value(split(strip_comment(value), ',')[0], scoreinit);	// 2つ目の値は OpenTaiko でも使わない
 		else if (key == "SCOREDIFF") parse_score_value(strip_comment(value), scorediff);
 		else if (key == "BGIMAGE") chart.bgimage = trim(strip_comment(value));
+		else if (key == "BGIMG") chart.bgimg = trim(strip_comment(value));
 		else if (key == "HEADSCROLL") {
 			double v = parse_double(strip_comment(value), 1.0);
 			if (fabs(v) < 10000) chart.headscroll = v;
@@ -1539,14 +2280,17 @@ bool tja_load_text(const SongEntry& song, std::string& text, int course, const C
 		chart.notes[i].time += shift;
 		chart.notes[i].end_time += shift;
 	}
-	for (size_t i = 0; i < chart.bars.size(); i++) chart.bars[i].time += shift;
+	for (size_t i = 0; i < chart.bars.size(); i++) { chart.bars[i].time += shift; chart.bars[i].from += shift; chart.bars[i].until += shift; }
+	for (MeasureMark& m : chart.measures) m.time += shift;
+	for (double& s : chart.step_time) s += shift;
 	chart.end_time += shift;
 	for (size_t i = 0; i < chart.events.size(); i++) chart.events[i].time += shift;
 	for (size_t i = 0; i < chart.branches.size(); i++) {
 		chart.branches[i].judge_time += shift;
 		chart.branches[i].start_time += shift;
 	}
-	for (size_t i = 0; i < chart.tempo.size(); i++) chart.tempo[i].time += shift;
+	for (size_t i = 0; i < chart.tempo.size(); i++) { chart.tempo[i].time += shift; chart.tempo[i].next_time += shift; }
+	for (BeatShift& x : chart.shifts) { x.start += shift; x.end += shift; x.from += shift; }
 	for (size_t i = 0; i < chart.jpos.size(); i++) chart.jpos[i].time += shift;
 	for (size_t i = 0; i < chart.lyrics.size(); i++) chart.lyrics[i].time += shift;
 	// 段位道場の幕も音符と一緒にずらす(音源を鳴らし始める時刻はそのまま。前の曲を小さくして次の音源を開く間は空けておく)
@@ -1570,6 +2314,10 @@ bool tja_load_text(const SongEntry& song, std::string& text, int course, const C
 		if (!fl.empty()) chart.lyrics.swap(fl);
 	}
 
+	{	// 時間が巻き戻る所があるか(隣り合う BPM の範囲が重なるか)
+		std::vector<TempoPoint>& tp = chart.tempo;
+		for (size_t i = 0; i < tp.size() && !chart.rewind; i++) chart.rewind = tp[i].back > 1e-6 || (i + 1 < tp.size() && tp[i + 1].branch == tp[i].branch && tp[i + 1].time < tp[i].time + tp[i].fwd - 1e-6);
+	}
 	chart.has_first_bar = !chart.bars.empty();
 	if (chart.has_first_bar) {
 		chart.first_bar_time = chart.bars[0].time;
@@ -1577,6 +2325,8 @@ bool tja_load_text(const SongEntry& song, std::string& text, int course, const C
 	}
 	std::stable_sort(chart.notes.begin(), chart.notes.end(), note_time_less);
 	assign_senotes(chart);
+	mark_far_notes(chart);
+	if (chart.compat == 1 && chart.rewind) mark_late_written(chart);
 	std::stable_sort(chart.bars.begin(), chart.bars.end(), bar_time_less);
 	std::stable_sort(chart.events.begin(), chart.events.end(), event_time_less);
 	std::stable_sort(chart.branches.begin(), chart.branches.end(), branch_time_less);
@@ -1610,13 +2360,16 @@ void tja_finalize(Chart& chart, const ChartOption& opt) {
 		chart.first_speed = chart.bars[0].speed;
 		has_first = true;
 	}
-	if (!chart.notes.empty() && (!has_first || chart.notes[0].time < chart.first_time)) {
-		chart.first_time = chart.notes[0].time;
-		chart.first_speed = chart.notes[0].speed;
+	size_t top = 0;
+	while (top + 1 < chart.notes.size() && (chart.notes[top].flags & NF_FAR)) top++;
+	if (!chart.notes.empty() && (!has_first || chart.notes[top].time < chart.first_time)) {
+		chart.first_time = chart.notes[top].time;
+		chart.first_speed = chart.notes[top].speed;
 	}
 
 	chart.last_time = chart.first_time;
 	for (size_t i = 0; i < chart.notes.size(); i++) {
+		if (chart.notes[i].flags & NF_FAR) continue;
 		double e = chart.notes[i].end_time > chart.notes[i].time ? chart.notes[i].end_time : chart.notes[i].time;
 		if (e > chart.last_time) chart.last_time = e;
 	}

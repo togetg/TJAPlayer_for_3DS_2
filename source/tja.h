@@ -18,6 +18,8 @@ struct SongEntry {
 	std::string genre_name;	// TJA の GENRE:(ジャンルのフォルダに入っていない時に使う)
 	std::string maker;		// MAKER:(譜面の作者)
 	std::string designer[COURSE_NUM];	// NOTESDESIGNERn:(コースごとの譜面の作者)
+	uint8_t side = 3;		// SIDE: 1 = 表、2 = 裏、3 = 両方
+	bool endless = false;	// 段位のコースが COURSE:EndlessDan
 	std::string uid;		// OpenTaiko の uniqueID.json の id(.tcm/.tct から曲を探すのに使う)
 	// 言語別の曲名。言語を変えた時に読み直さずに title / subtitle を入れ替えられるよう、全部の言語のものを持っておく
 	std::string title_base, subtitle_base;	// 言語の指定の無い曲名(TITLE: / SUBTITLE:)
@@ -50,11 +52,12 @@ enum NOTE_TYPE {
 	NOTE_FUSE,			// D: 導火線連打。風船と同じだが、割れずに終わると爆発する(爆弾と同じ)
 	NOTE_ADLIB,			// F: アドリブ。見えない音符。叩けば「ADLIB」、叩かなくても何もない
 	NOTE_KADON,			// G: 紫音符(カドン)。ドンでもカッでも叩ける
+	NOTE_DENDEN,		// P: でんでん太鼓。ドンとカッを交互に数だけ叩くと割れる(数は風船と同じ BALLOON:)
 };
 
 // 連打の仲間(8 で終わるもの)
 static inline bool note_is_roll(int t) {
-	return t == NOTE_ROLL || t == NOTE_BIG_ROLL || t == NOTE_BALLOON || t == NOTE_KUSUDAMA || t == NOTE_FUSE;
+	return t == NOTE_ROLL || t == NOTE_BIG_ROLL || t == NOTE_BALLOON || t == NOTE_KUSUDAMA || t == NOTE_FUSE || t == NOTE_DENDEN;
 }
 
 enum BRANCH_KND {
@@ -95,21 +98,28 @@ struct Note {
 	float bms_speed;	// BMSCROLL/HBSCROLL の時の px/16分音符
 	float bms_speed_y;	// 同じく縦(#SCROLL の虚数部)
 	float appear;		// #SUDDEN: 判定の何秒前に現れるか(0 = 常に見える)
+	float gone = 0, end_gone = 0;	// 次郎2: 判定の何秒後に消えるか(0 = 消えない)。end_gone は連打の帯
 	float move;			// #SUDDEN: 判定の何秒前から動き出すか(0 = 常に動く)
 	uint8_t dir;		// #DIRECTION 0〜7
 	uint8_t senote_fix;	// #SENOTECHANGE で固定した文字(0xFF = 自動)
 	uint8_t seg;		// 段位道場: 何曲目のノーツか(#NEXTSONG ごと)
 	uint8_t flags;		// NF_*
+	uint8_t last_color = 0;	// でんでん太鼓: 最後に叩いた色(1 = ドン、2 = カッ、0 = まだ)
 	uint8_t smode = 0;	// この音符を書いた所のスクロールの方式(SCROLL_MODE。#NMSCROLL などは譜面の途中でも切り替わる)
 	// 連打の終わり(8)の所の速さと向き。OpenTaiko と同じく、終わりの位置は終わりの所の SCROLL・BPM・#DIRECTION で出す
 	// (先頭と終わりの間で SCROLL が変わると帯が伸び縮みし、斜めの角度も先頭と終わりで別になる)
 	bool has_end = false;
 	uint8_t end_dir = 0;
 	float end_speed = 0, end_speed_y = 0, end_bms = 0, end_bms_y = 0;
+	uint16_t drift = 0, end_drift = 0;	// Chart::drift の番号 + 1(0 = なし)
+	uint32_t tempo = 0, end_tempo = 0;	// drift がある時: その時刻で使う TempoPoint::def
 };
 
 enum NOTE_FLAG {
 	NF_DORON = 1,		// OpenTaiko #ENABLEDORON: 音符を見せない(文字は見せる)
+	NF_DUMMY = 4,		// #DUMMYSTART 〜 #DUMMYEND の中に書かれた音符(流れるだけで、叩けず、数にも入れない)
+	NF_FAR = 8,			// 演奏が終わったずっと後に置いた飾りの音符(拍で動く方式では、演奏中の画面に出てくる)。数に入れない
+	NF_NOPLAY = NF_DUMMY | NF_FAR,
 	NF_GOGO = 2,		// #GOGOSTART 〜 #GOGOEND の中に書かれた音符(点数が 1.2 倍。叩いた時刻ではなく、音符ごとに決まる)
 };
 
@@ -129,6 +139,7 @@ enum SENOTE_KND {
 	SENOTE_KADON,		// カドン(紫音符)
 	SENOTE_FUSE,		// 時爆弾(導火線連打。OpenTaiko の Fuseroll)
 	SENOTE_BOMB,		// 爆弾(OpenTaiko の Bomb)
+	SENOTE_DENDEN,		// でんでん
 	SENOTE_NUM,
 };
 
@@ -146,6 +157,9 @@ struct BarLine {
 	uint8_t dir;
 	bool visible;
 	uint8_t smode = 0;	// SCROLL_MODE(音符と同じ)
+	uint16_t drift = 0;	// 音符と同じ
+	uint32_t tempo = 0;
+	double from = -1e18, until = 1e18;	// この時刻の間だけ出す(次郎は、書いた順に同時に 8 本まで)
 };
 
 // BPM の変わり目(BMSCROLL/HBSCROLL で今の位置を求めるのに使う)
@@ -158,7 +172,29 @@ struct TempoPoint {
 	float hs_re = 1, hs_im = 0;	// ここからの #HISPEED(beat は BPM × これの速さで進む)
 	uint8_t branch;
 	uint16_t sec = 0;
+	double back = 0, fwd = 0;	// この BPM で進んだ範囲(time からの秒。マイナスの BPM・拍子で時間が巻き戻ると、ほかの範囲と重なる)
+	double next_time = 1e18;	// 次に書かれた #BPMCHANGE の時刻と def
+	uint32_t next_def = 0xFFFFFFFF;
+	uint32_t def = 0;		// 書かれた順。範囲が重なる時刻では、いちばん後に書かれた物を使う
+	bool stop = false;		// #DELAY の間、流れを止める(次郎の方式の時だけ)
+	uint8_t prio = 0;		// 範囲が重なる時刻で、後に書かれた物より優先する(#DELAY で止めてから時間を戻した所)
 	bool bpmchange = false;	// 譜面の始まりと #BPMCHANGE(ノーツの口パクをここから数え直す。OpenTaiko と同じ)
+};
+
+// 次郎2 の #DELAY。後に書いた音符から見た今の拍が、start から end の間に amount だけ減る(マイナスは一度に増える)。
+// 次に書いた #BPMCHANGE を過ぎると、途中でも全部ずれた後と同じになる
+struct BeatShift {
+	double start, end;
+	double amount;		// 16分音符 = 1
+	uint32_t tempo;		// 書いた所の TempoPoint::def
+	double from;		// この時刻までは止まらない(曲の頭から、#DELAY の長さだけ経つまで)
+};
+
+// 次郎2: 感じる #DELAY が、書いた順に続いていない時の組。先頭から head 個と、runs の各範囲(始まり, 終わりの次)
+struct FeltSet {
+	uint32_t head;
+	std::vector<std::pair<uint32_t, uint32_t>> runs;
+	bool operator<(const FeltSet& o) const { return head != o.head ? head < o.head : runs < o.runs; }
 };
 
 // #JPOSSCROLL(判定枠の移動)
@@ -263,6 +299,7 @@ enum BRANCH_CONDITION {
 	BRANCH_COND_ROLL_BIG,		// R  大連打の打数
 	BRANCH_COND_BALLOON,		// rb 風船・くす玉の打数
 	BRANCH_COND_BALLOON_BIG,	// RB くす玉の打数
+	BRANCH_COND_COMBO,			// c  今のコンボ数
 };
 
 // 分岐の条件の比べ方(#BRANCHSTART の4番目)
@@ -284,6 +321,13 @@ struct BranchPoint {
 	uint8_t branch;		// この分岐命令自体が属する分岐
 	uint16_t sec = 0;	// 何番目の #BRANCHSTART か(1 から)
 	uint8_t hold = 0;	// #LEVELHOLD がある分岐(1 << BRANCH_*)。その分岐に決まったら、以後は固定
+};
+
+struct MeasureMark {
+	double time;		// 小節の始まりの時刻
+	int branch;
+	int first_step;		// Chart::step_time の何番目から始まるか
+	double bpm;
 };
 
 struct Chart {
@@ -320,6 +364,16 @@ struct Chart {
 	double first_bar_time = 0;
 	float first_bar_speed = 0;
 	double headscroll;	// HEADSCROLL: 最初の SCROLL
+	int compat = 0;			// COMPAT: 1 = 太鼓さん次郎(#BPMCHANGE の所で時刻を 1/1000 秒に切り捨て、#DELAY の間は流れを止める)、2 = 太鼓さん次郎2(#DELAY は後に書いた音符だけに効く。同時に出る音符は 99 個まで。SCROLL の i は上向き)、-1 = 使わない、0 = 譜面の書き方から決める
+	std::vector<std::vector<float>> drift;	// 次郎の方式: SCROLL の値ごとに、TempoPoint::def の所までの端数の切り捨てで拍がずれた量
+	bool jiro2 = false;				// 次郎2 の方式で拍を作ってある(tempo は #BPMCHANGE だけ)
+	std::vector<BeatShift> shifts;	// 次郎2 の方式: #DELAY でずれる拍(書いた順)。ある時は、音符・小節線の drift - 1 が、それより前に書いた #DELAY の数になる(shifts の数より大きい時は felt[drift - 2 - shifts の数])
+	std::vector<FeltSet> felt;
+	bool rewind = false;	// 時間が巻き戻る所がある(TempoPoint の範囲が重なる)
+	bool endless = false;	// COURSE:EndlessDan(合格条件だけを使い、曲は選曲画面の全曲から選ぶ)
+	std::string bgimg;		// BGIMG: 上画面の下側に敷く画像(TJA からの相対パス)
+	std::vector<MeasureMark> measures;	// 譜面エディタ用(ChartOption::marks の時だけ): 書かれた順の小節と、
+	std::vector<double> step_time;		//   その中の 1 文字ずつの時刻
 };
 
 struct ChartOption {
@@ -328,6 +382,10 @@ struct ChartOption {
 	double random;		// 0, 0.25, 0.5
 	bool swap;			// あべこべ
 	int player;			// 1 / 2: STYLE:Double の譜面で遊ぶ側(#START P1 / P2)
+	int start = -1;		// 読む #START を決めて読む(0 = 1 人用、1 = P1、2 = P2。-1 = player から決める)。譜面エディタ用
+	bool marks = false;	// Chart::measures と step_time も作る
+	int compat = 0;			// 0:譜面ごとに決める 1:太鼓さん次郎 2:太鼓さん次郎2 3:OpenTaiko
+	bool fix_scroll = false;	// はやさ固定: #SCROLL・#HISPEED・#JPOSSCROLL を使わない
 };
 
 // ヘッダ部分だけを解析して選曲リスト用の情報を得る
