@@ -11,6 +11,7 @@ A rhythm game for the 3DS that plays [TJA files](https://iepiweidieng.github.io/
 - Also reads `.tjf` / `.tjc` files from Taiko-san Jiro and `.tci` / `.tcm` / `.tct` files from OpenTaiko.
 - The character, dancers, notes, background and drum sounds can be changed.
 - Includes a practice mode and "Special" modifiers that change how you play.
+- Includes a chart editor for creating and editing charts on the 3DS itself.
 
 # Contents
 
@@ -21,6 +22,7 @@ A rhythm game for the 3DS that plays [TJA files](https://iepiweidieng.github.io/
 - [Options](#options)
 - [Special](#special)
 - [Practice Mode](#practice-mode)
+- [Chart Editor](#chart-editor)
 - [Customizing Skins and Sounds](#customizing-skins-and-sounds)
 - [Genre Settings](#genre-settings)
 - [Saved Files](#saved-files)
@@ -81,6 +83,7 @@ SD card
 | B | Back / clear the search |
 | X | Add to or remove from favorites |
 | Y | Search by title or subtitle |
+| Y (while choosing a course) | Watch the replay |
 | SELECT | Close the genre |
 | START | Exit the app |
 
@@ -122,22 +125,30 @@ Options are set on the bottom screen of the song select screen. Touch the tabs a
 | Show FPS | Shows the number of screen updates per second |
 | Scoring | Normal / Shin-uchi |
 | Player | Which side to play, 1P or 2P, in two-player charts (`STYLE:Double`) |
+| Fixed scroll | Removes the speed changes and judge circle movement set by the chart |
+| Chart compat. | Which player's behavior to follow (Auto / Jiro / Jiro2 / OpenTaiko). Auto is fine for most charts |
 | Song speed | Playback speed of the song (x0.5 to x3.0). The pitch changes as well |
 | offset | Timing of the notes relative to the song (seconds) |
 | Offset calibration | Hit along with a sound that plays every 0.5 seconds; the difference is measured and set as the offset |
+| Auto roll | Drumroll speed in auto play (0 to 60 hits per second) |
 | Resume countdown | Whether to count down 3 seconds when resuming from pause |
+| No sleep | Whether to keep playing without sleeping when the system is closed during a song |
 | Song preview | Whether to play a preview on the song select screen |
 | Button guide | Whether to show button hints on the song select screen |
+| SIDE | Which songs to list, front (Normal) or back (Ex), among those with `SIDE` |
 | 2nd touch hit | Whether to count a second hit when another spot is hit while the touch screen is still being touched. ON suits playing with two styluses, OFF suits playing with one |
 | Drum sound | The sounds of Don and Ka ([Drum Sounds](#drum-sounds)) |
+| Combo voice | Whether to use combo voices from the SD card ([Combo Voices](docs/SKIN_en.md#combo-voices)) |
 | Custom sound effects | Whether to use sound effects from the SD card ([Sound Effects](#sound-effects)) |
+| Chart editor | Edits the chart of the selected song ([Chart Editor](#chart-editor)) |
+| Save replays | Whether to keep a replay of your play (the last one for each song and course) |
 | Buffer size | Amount of memory used for music playback. You normally do not need to change it |
 
 You can also reset the settings from this tab.
 
 ## Judge and Keys
 
-The "Judge" tab sets the timing windows (in seconds), and the "Keys" tab sets the role of each button (Don / Ka / None).
+The "Judge" tab sets the timing windows and the shift of their center (in seconds), and the "Keys" tab sets the role of each button (Don / Ka / None).
 
 ## Display
 
@@ -190,6 +201,14 @@ The controls while paused are as follows. You can also use the panel on the bott
 
 The panel on the bottom screen also lets you lock the branch (Auto / Normal / Expert / Master) and turn auto play on or off. When the song reaches the end, it returns to the measure you resumed from and pauses.
 
+# Chart Editor
+
+Open it from the "Detail" tab of the options to edit `.tja` charts. If you open it while the cursor is not on a song, you can create a new chart from an audio file on the SD card.
+
+- You can switch between placing notes by touch on the bottom screen and editing the chart as text.
+- You can play back or test-play from the current measure, record notes by hitting along with the song, and measure the BPM and `OFFSET`.
+- The original chart is kept as a `.bak` file the first time you save.
+
 # Customizing Skins and Sounds
 
 Skin and sound files go in the `tjafiles/theme2` folder on the SD card.
@@ -231,14 +250,17 @@ When "Custom sound effects" is turned ON in the "Detail" tab of the options, the
 | File | When it plays |
 | --- | --- |
 | `balloonbreak.ogg` | A balloon is popped |
-| `dendenbreak.ogg` | A kusudama is broken |
+| `dendenbreak.ogg` | A kusudama is broken, or a den-den daiko note is completed |
 | `kusu_fast.ogg` / `kusu_slow.ogg` / `kusu_bad.ogg` | A kusudama is broken early / broken late / not broken |
 | `bomb.ogg` | A bomb is hit |
 | `failed.ogg` | Failing Dan-i Dojo, running out of lives in Taiko Tower, or failing with Perfect or Timed (there is no default sound) |
 | `end_clear.ogg` / `end_fullcombo.ogg` / `end_failed.ogg` | The song ends (clear / full combo / failed) |
 | `end_dondafull.ogg` | The song ends (Donda Full Combo; if missing, the same sound as `end_fullcombo.ogg` is used) |
+| `section.ogg` | `#SECTION` is passed in a chart with branches (there is no default sound) |
 | `countdown.ogg` | The countdown when resuming |
 | `click.ogg` | A button on the bottom screen is touched |
+
+Combo voices can also be used by putting sounds in the `theme2/se/combo` folder. See [Combo Voices](docs/SKIN_en.md#combo-voices) for details.
 
 # Genre Settings
 
@@ -283,6 +305,7 @@ FontColor=#FFFFFF
 | `<TJA file name>.score.ini` | High scores and crowns. Saved in the same folder as the TJA file. The format is the same as TJAPlayer3, and TJAPlayer3 records can be read too |
 | `tjafiles/TJAPlayerfor3ds2_setting.json` | Option settings |
 | `tjafiles/TJAPlayerfor3ds2_favorites.txt` | Favorite songs |
+| `tjafiles/replay` | Replays |
 | `tjafiles/TJAPlayerfor3ds2_cache.txt` | Song list cache. If deleted, it is rebuilt at the next launch |
 
 Crowns are silver for a clear, gold for a full combo, and rainbow for all GOODs.
@@ -309,7 +332,7 @@ Crowns are silver for a clear, gold for a full combo, and rainbow for all GOODs.
 | SCOREMODE | ○ | Scoring method (0 to 2; scoring of each game generation) |
 | SONGVOL / SEVOL | ○ | Volume of the audio and sound effects (%) |
 | GAUGEINCR | ○ | How fractions are handled when the soul gauge increases |
-| SIDE | × | Front / back side. Songs of both sides are always shown on the song select screen |
+| SIDE | ○ | Front / back side. Choose which side to list with the "SIDE" option |
 | HIDDENBRANCH | ○ | Hides that the chart has branches until it branches |
 | STYLE | ○ | Two-player charts (#START P1 / P2). One player plays the side chosen with the "Player" option |
 | TOTAL | ○ | Total soul gauge gain when every note is a GOOD (full = 100) |
@@ -393,6 +416,7 @@ The following conditions can be used with `#BRANCHSTART`.
 | `r` / `R` | Drumroll hits / big drumroll hits |
 | `rb` / `RB` | Balloon and kusudama hits / kusudama hits |
 | `s` | Score |
+| `c` | Current combo |
 | `d` | Number of GOODs on big notes |
 
 The fourth argument sets how the value is compared.
@@ -409,6 +433,15 @@ The fourth argument sets how the value is compared.
 `#BRANCHSTART` without a condition keeps the current branch. Conditions that use chart variables (`lc:`, `lt`) are not supported, so they keep the current branch as well.
 
 </details>
+
+## 3DS Extensions
+
+| Feature | Supported | Notes |
+| --- | :---: | --- |
+| P den-den drum | ○ | A note where you alternate Don and Ka for the required number of hits |
+| #DUMMYSTART / #DUMMYEND | ○ | Start and end of notes that are only for show and are not judged |
+| Endless (COURSE:EndlessDan) | ○ | A course where randomly chosen songs continue as long as you meet the pass conditions |
+| BGIMG (lower background image) | ○ | An image for the lower part of the play screen |
 
 ## Other Unsupported Features
 
