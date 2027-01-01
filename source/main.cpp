@@ -11,7 +11,9 @@
 #include "select.h"
 #include "snake.h"
 #include "score.h"
+#include "replay.h"
 #include "game.h"
+#include "editor.h"
 #include "ui.h"
 #include <algorithm>
 #include <sys/stat.h>
@@ -29,6 +31,7 @@ enum SCENE {
 	SCENE_LOADING,		// 選曲後、演奏画面に切り替えてから裏で読み込む
 	SCENE_SNAKE,		// 隠しミニゲーム(選曲画面でコナミコマンド)
 	SCENE_CALIB,		// オフセット調整
+	SCENE_EDITOR,		// 譜面エディタ
 };
 
 #define BG_COLOR 0x424242
@@ -292,6 +295,7 @@ static void draw_drum() {
 	}
 	if (!bgskin_draw_bottom()) ui_background(BOTTOM_WIDTH, BOTTOM_HEIGHT);	// 背景のスキンか、上画面(演奏画面のいつもの背景)と同じ色
 	draw_sprite(SPRITE_BOTTOM, BOTTOM_WIDTH / 2, BOTTOM_HEIGHT / 2 + off);
+	game_draw_denden_bottom(DRUM_CX, DRUM_CY + off);	// でんでん太鼓を叩いている間だけ
 
 	for (int i = 0; i < FX_NUM; i++) {
 		TouchFx& f = g_fx[i];
@@ -464,6 +468,7 @@ static int calib_update(const touchPosition& tp, u32 kDown, u32 kHeld) {
 	return 0;
 }
 
+
 int main() {
 
 	time_init();
@@ -617,7 +622,17 @@ int main() {
 	double result_fade = 0, result_t = 0;	// 結果画面の暗さ(1〜0)と、前のフレームの時刻
 	bool result_leave = false;	// 結果画面を閉じる(成績を書き終わるまで待つ)
 	int result_crown = 0;
+	int end_song = -1, end_course = COURSE_ONI;	// エンドレスで今遊んでいる曲
+	int end_retry = 0;							// 読めない曲を選んだ時の、選び直した回数
+	// エンドレス: 次の曲を選んで読み始める。選べる曲が無ければ false
+	auto endless_load = [&]() {
+		if (!select_pick_endless(&end_song, &end_course)) return false;
+		game_load_begin(select_fresh_song(g_songs[end_song]), end_course);
+		touch_fx_clear();
+		return true;
+	};
 
+	bool sleep_off = false;		// 今、スリープを止めているか
 	while (aptMainLoop() && !exit_request) {
 
 		// ホーム画面・スリープから戻った時と、Rosalina メニューなどで本体ごと止まっていた時
@@ -626,6 +641,13 @@ int main() {
 		if (frozen) g_suspend_request = true;
 		const bool came_back = g_suspend_request;
 		if (came_back) g_input_block = true;	// 閉じるのに使ったボタンを、この画面の操作にしない
+
+		// スリープ無効: 演奏中(ポーズ中は除く)は、ふたを閉じても続ける。許可に戻した時にふたが閉じていれば、そこでスリープする
+		const bool awake = g_opt.no_sleep && (scene == SCENE_LOADING || (scene == SCENE_GAME && !game_is_paused()));
+		if (awake != sleep_off) {	// 呼ぶたびに本体へ問い合わせるので、変わった時だけ
+			sleep_off = awake;
+			aptSetSleepAllowed(!awake);
+		}
 
 		hidScanInput();
 		u32 kDown = hidKeysDown();
@@ -663,12 +685,22 @@ int main() {
 				if (frozen) game_rewind_music();
 			}
 			if (scene == SCENE_SNAKE) snake_wait();
+			if (scene == SCENE_EDITOR) editor_suspend();
 			g_resume_t = -1;	// カウントダウン中ならポーズ画面に戻す
 		}
 
 		// キーボードは描画フレームの外で開く。開くまで数秒かかることがあるので、先に 1 フレーム「開いています」を出し、
 		// 裏の曲リストの確認(SD の読み込み)を止めてから開く
 		bool kb_notice = false;
+		if (scene == SCENE_EDITOR && editor_kb_pending()) {
+			if (!g_kb_announced) { g_kb_announced = true; kb_notice = true; }
+			else {
+				editor_handle_kb();
+				g_kb_announced = false;
+				g_input_block = true;
+				kDown = kHeld = kRepeat = 0;
+			}
+		}
 		if (scene == SCENE_SELECT && (select_search_pending() || option_input_pending())) {
 			if (!g_kb_announced) {
 				g_kb_announced = true;
@@ -698,7 +730,7 @@ int main() {
 
 		// 曲リストの裏の確認は、読み込み・演奏・結果の画面では止める(演奏が重くならないように)
 		{	// 成績の読み込みも同じく止める
-			bool playing = scene == SCENE_LOADING || scene == SCENE_GAME || scene == SCENE_RESULT || scene == SCENE_CALIB;
+			bool playing = scene == SCENE_LOADING || scene == SCENE_GAME || scene == SCENE_RESULT || scene == SCENE_CALIB || scene == SCENE_EDITOR;
 			select_bg_pause(playing);
 			score_loader_pause(playing);
 		}
@@ -750,6 +782,28 @@ int main() {
 				scene = SCENE_CALIB;
 				break;
 			}
+			if (option_editor_requested()) {	// 譜面エディタ: カーソルの曲を開く。曲の上でなければ、新しい譜面を作る所から
+				int ec = -1;
+				const int es = select_current_song(&ec);
+				select_preview_cancel();
+				select_preview_stop();
+				bool ok = true;
+				if (es < 0) editor_open_new(select_current_dir());
+				else ok = editor_open(select_fresh_song(g_songs[es]), ec);
+				if (ok) scene = SCENE_EDITOR;
+				else {
+					warning_text = TEXT_EDITOR_FORMAT;
+					warning_detail.clear();
+					scene = SCENE_WARNING;
+				}
+				break;
+			}
+			if (r == SELRESULT_REPLAY) {	// 前に遊んだ演奏を再生する
+				ReplayData rd;
+				select_preview_cancel();
+				if (replay_load(g_songs[song_id], course, rd)) { game_set_replay(rd); r = SELRESULT_START; }
+				else select_replay_changed();
+			}
 			if (r == SELRESULT_START) {
 				// 先に演奏画面へ切り替え、曲を止める・設定の保存・譜面と音源の読み込みは裏で行う(画面を止めない)
 				g_opt.last_song = select_current_key();
@@ -757,7 +811,17 @@ int main() {
 				select_bg_pause(true);		// スキンを読む前に、裏の読み込みを止める
 				score_loader_pause(true);
 				select_preview_cancel();
-				game_load_begin(select_fresh_song(g_songs[song_id]), course);
+				if (g_songs[song_id].endless && course == COURSE_DAN) {	// エンドレス: 曲は全曲から選ぶ
+					end_retry = 0;
+					if (!game_endless_begin(select_fresh_song(g_songs[song_id])) || !endless_load()) {
+						game_endless_end();
+						warning_text = TEXT_WARNING_CHART_ERROR;
+						warning_detail.clear();
+						scene = SCENE_WARNING;
+						break;
+					}
+				}
+				else game_load_begin(select_fresh_song(g_songs[song_id]), course);
 				touch_fx_clear();
 				scene = SCENE_LOADING;
 			}
@@ -768,6 +832,31 @@ int main() {
 			int r = calib_update(tp, kDown, kHeld);
 			if (r == 1) g_opt.offset = -calib_median() / 1000.0;	// 遅れて叩くなら、音符を遅らせる(OpenTaiko と同じ向き)
 			if (r != 0) { option_apply_volume(); touch_fx_clear(); scene = SCENE_SELECT; }
+			break;
+		}
+
+		case SCENE_EDITOR: {
+			editor_update(kDown, kHeld, kRepeat);
+			editor_draw_top();
+			if (g_opt.disp_fps) draw_fps();
+			frame_bottom();
+			const int r = editor_draw_bottom(tp, kDown, kHeld, kRepeat);
+			EditorTest et;
+			if (r == EDITOR_TEST && editor_test(&et)) {
+				game_set_test(et.text, et.start, et.auto_play, et.player);
+				game_load_begin(et.song, et.course);
+				touch_fx_clear();
+				scene = SCENE_LOADING;
+			}
+			else if (r == EDITOR_EXIT) {
+				std::vector<SongEntry> saved;
+				editor_take_saved(saved);
+				for (const SongEntry& s : saved) select_song_edited(s);
+				if (!saved.empty()) select_rescan();
+				option_apply_volume();
+				touch_fx_clear();
+				scene = SCENE_SELECT;
+			}
 			break;
 		}
 
@@ -783,6 +872,7 @@ int main() {
 
 		case SCENE_LOADING: {
 			int lr = GAME_OK;
+			const bool test = game_load_is_test();
 			bool done = game_load_poll(&lr);
 			game_draw_loading();
 			frame_bottom();
@@ -794,8 +884,14 @@ int main() {
 					g_pause_cursor = 0;
 					if (came_back) game_set_paused(true);	// 離れている間に読み終わっていたら、すぐに始めずに待つ
 				}
+				else if (test) {
+					editor_test_end(0, false);
+					scene = SCENE_EDITOR;
+				}
+				else if (game_is_endless() && ++end_retry <= 20 && endless_load()) {}	// 読めない曲は飛ばして、選び直す
 				else {
-					warning_text = (lr == GAME_WAVE_NOT_FOUND) ? TEXT_WARNING_WAVE_NO_EXIST :
+					game_endless_end();
+					warning_text = (lr == GAME_REPLAY_CHANGED) ? TEXT_REPLAY_CHANGED : (lr == GAME_WAVE_NOT_FOUND) ? TEXT_WARNING_WAVE_NO_EXIST :
 						(lr == GAME_WAVE_NOT_OGG) ? TEXT_WARNING_WAVE_NOT_OGG : TEXT_WARNING_CHART_ERROR;
 					// 音楽ファイルの問題なら、TJA の WAVE: に書かれたファイル名も出す
 					warning_detail.clear();
@@ -809,7 +905,23 @@ int main() {
 
 		case SCENE_GAME: {
 			int don = 0, katsu = 0;
-			if (!game_is_paused()) {
+			if (game_is_test() && ((kDown & (KEY_START | KEY_SELECT)) || game_is_paused() || game_test_finished())) {	// 試し演奏: 譜面エディタに戻る
+				const double tt = game_test_time();
+				game_unload();
+				editor_test_end(tt, true);
+				editor_draw_top();
+				frame_bottom();
+				editor_draw_bottom(tp, 0, 0, 0);
+				scene = SCENE_EDITOR;
+				break;
+			}
+			if (!game_is_paused() && game_is_replay()) {	// 再生中は、ポーズだけ
+				if (kDown & (KEY_START | KEY_SELECT)) {
+					game_set_paused(true);
+					g_pause_cursor = 0;
+				}
+			}
+			else if (!game_is_paused()) {
 				for (int i = 0; i < KEYMAP_NUM; i++) {
 					if (kDown & KEYMAP_MASK[i]) {
 						if (g_opt.keymap[i] == KEYMAP_DON) don++;
@@ -840,6 +952,13 @@ int main() {
 			}
 
 			game_update(don, katsu);
+			if (game_is_replay()) {		// 記録された叩きで、下画面の太鼓を動かす
+				int rd = 0, rk = 0;
+				game_replay_hits(&rd, &rk);
+				static int side = 0;
+				if (rd > 0) touch_fx_add(DRUM_CX, DRUM_CY, true);
+				if (rk > 0) { side ^= 1; touch_fx_add(side ? 30 : BOTTOM_WIDTH - 30, 60, false); }
+			}
 			if (resume_counting() && resume_countdown_update()) game_set_paused(false);
 			if (g_opt.disp_fps) draw_fps();
 
@@ -850,6 +969,12 @@ int main() {
 			if (game_is_paused() && !resume_counting()) {
 				int p = game_is_practice() ? game_practice_window(tp, kDown, kRepeat) : pause_window(tp, kDown);
 				if (p == 0) { game_practice_prepare_resume(); resume_countdown_start(); }
+				else if (p == 1 && game_is_endless()) {	// エンドレスは 1 曲目から選び直す
+					game_unload();
+					end_retry = 0;
+					if (game_endless_begin(select_fresh_song(g_songs[song_id])) && endless_load()) scene = SCENE_LOADING;
+					else { game_endless_end(); scene = SCENE_SELECT; }
+				}
 				else if (p == 1) {
 					game_restart();
 					touch_fx_clear();
@@ -857,9 +982,16 @@ int main() {
 				else if (p == 2) {
 					g_resume_t = -1;
 					game_unload();
+					game_endless_end();
 					scene = SCENE_SELECT;
 				}
 				if (p >= 0) se_play(SOUND_DON);
+			}
+			else if (game_is_finished() && game_endless_next()) {	// エンドレス: 条件を満たしたので次の曲へ
+				game_unload();
+				end_retry = 0;
+				if (endless_load()) scene = SCENE_LOADING;
+				else { game_endless_end(); scene = SCENE_SELECT; }
 			}
 			else if (game_is_finished()) {
 				scene = SCENE_RESULT;
@@ -869,8 +1001,11 @@ int main() {
 				// オートでなければ記録する(TJAPlayer3 と同じ .score.ini)
 				GameResult gr;
 				game_get_result(&gr);
+				if (game_is_endless()) gr.cleared = game_endless_cleared() > 0;	// 1 曲でも条件を満たして終えていれば、王冠を付ける
 				bool rec = false;
-				bool save = !g_opt.autoplay && !game_is_practice();	// れんしゅうは記録しない(曲のはやさを変えた時は記録する)
+				bool save = !g_opt.autoplay && !game_is_practice() && !game_is_replay();	// れんしゅうは記録しない(曲のはやさを変えた時は記録する)
+				ReplayData rd;
+				if (save && game_take_replay(&rd)) replay_save_begin(select_fresh_song(g_songs[song_id]), course, rd);
 				if (save) rec = score_record_begin(song_id, course, gr);
 				result_crown = score_crown_of(gr);
 				game_set_result_info(result_crown, rec, save);
@@ -896,8 +1031,10 @@ int main() {
 			draw_sprite(SPRITE_BOTTOM, BOTTOM_WIDTH / 2, BOTTOM_HEIGHT / 2);
 			if (fade > 0) draw_rect(0, 0, BOTTOM_WIDTH, BOTTOM_HEIGHT, 0x000000, fade);
 			else if (kDown & (KEY_START | KEY_A)) result_leave = true;	// 明るくなるまでは、叩いた勢いのボタンで閉じない
-			if (result_leave && !score_record_busy()) {
+			if (result_leave && !score_record_busy() && !replay_save_busy()) {
 				game_unload();
+				game_endless_end();
+				select_replay_changed();
 				scene = SCENE_SELECT;
 			}
 			break;
@@ -916,10 +1053,13 @@ int main() {
 		int lr;
 		while (!game_load_poll(&lr)) svcSleepThread(10 * 1000 * 1000LL);
 	}
+	if (scene == SCENE_EDITOR) editor_suspend();
+	editor_emergency_save();	// 保存していない編集を残す
 	select_quit_begin();	// 止める順番を待たせずに、裏の処理すべてに先に知らせる
 	select_bg_stop();
 	select_preview_stop();
 	select_save_finish();
+	replay_save_finish();
 	score_record_finish();	// 成績を書いている途中で終了した時は、書き終わるまで待つ
 	score_stop_loader();
 	game_unload();
